@@ -11,10 +11,8 @@
  * Replace each placeholder with your real address.
  *
  * WITHDRAWALS:
- * Withdrawals are DISABLED until you enable them.
- * The UI shows the withdrawal tab normally, but submitting
- * returns a "coming soon" message. Set WITHDRAWALS_LIVE=true
- * in your .env when ready to go live.
+ * User withdrawals are recorded as pending requests. Admins must
+ * send the funds manually and mark the request as paid in the admin UI.
  */
 'use strict';
 const { query }  = require('../models/db');
@@ -95,6 +93,7 @@ async function getOrCreateDepositAddress(userId, symbol, network) {
   }
 
   const memo = COMPANY_MEMOS[key] || null;
+  if (memo && memo.startsWith('[YOUR_')) throw new Error(`Deposits for ${symbol} on ${network} require a configured destination memo/tag. Please contact support.`);
 
   // Save a record so the admin can see which user this deposit belongs to
   // The tx_ref column links the deposit to the user when you approve it

@@ -150,16 +150,23 @@ usersRouter.patch('/me', async (req, res, next) => {
     const updates = [];
     const params  = [];
     let i = 1;
-    if (firstName)    { updates.push(`first_name=$${i++}`);      params.push(firstName); }
-    if (lastName)     { updates.push(`last_name=$${i++}`);       params.push(lastName); }
-    if (phone)        { updates.push(`phone=$${i++}`);           params.push(phone); }
-    if (country)      { updates.push(`country=$${i++}`);         params.push(country); }
-    if (language)     { updates.push(`language=$${i++}`);        params.push(language); }
-    if (antiPhishCode){ updates.push(`anti_phish_code=$${i++}`); params.push(antiPhishCode); }
+    const fields = [
+      ['firstName','first_name',120], ['lastName','last_name',120],
+      ['phone','phone',40], ['country','country',100],
+      ['language','language',20], ['antiPhishCode','anti_phish_code',64],
+    ];
+    for (const [key, column, max] of fields) {
+      if (Object.prototype.hasOwnProperty.call(req.body, key)) {
+        const value = req.body[key] == null ? '' : String(req.body[key]).trim();
+        if (value.length > max) return res.status(400).json({ error: `${key} is too long.` });
+        updates.push(`${column}=$${i++}`); params.push(value || null);
+      }
+    }
     if (!updates.length) return res.status(400).json({ error: 'Nothing to update.' });
     params.push(req.user.id);
-    await query(`UPDATE users SET ${updates.join(',')} WHERE id=$${i}`, params);
-    res.json({ message: 'Profile updated.' });
+    const saved = await query(`UPDATE users SET ${updates.join(',')} WHERE id=$${i} RETURNING id,email,first_name,last_name,phone,country,language,anti_phish_code`, params);
+    if (!saved.rows.length) return res.status(404).json({ error: 'User not found.' });
+    res.json({ message: 'Profile updated.', user: saved.rows[0] });
   } catch (err) { next(err); }
 });
 
@@ -256,16 +263,27 @@ adminRouter.use(authenticate, requireAdmin);
 adminRouter.get('/users', async (req, res, next) => {
   try {
     const { search, kycStatus, status, limit = 20, offset = 0 } = req.query;
-    const conditions = ['TRUE'];
-    const params     = [];
-    let i = 1;
-    if (search)    { conditions.push(`(email ILIKE $${i} OR first_name ILIKE $${i} OR id::text = $${i})`); params.push(`%${search}%`); i++; }
-    if (kycStatus) { conditions.push(`kyc_status=$${i++}`); params.push(kycStatus); }
-    if (status)    { conditions.push(`status=$${i++}`);     params.push(status); }
-    params.push(parseInt(limit), parseInt(offset));
-    const result = await query(`SELECT id,email,first_name,last_name,kyc_level,kyc_status,status,created_at,last_login_at FROM users WHERE ${conditions.join(' AND ')} ORDER BY created_at DESC LIMIT $${i} OFFSET $${i+1}`, params);
-    const total  = await query(`SELECT COUNT(*) FROM users WHERE ${conditions.join(' AND ')}`, params.slice(0,-2));
-    res.json({ users: result.rows, total: parseInt(total.rows[0].count) });
+    const conditions=['TRUE'], params=[]; let i=1;
+    if(search){conditions.push(`(u.email ILIKE $${i} OR u.first_name ILIKE $${i} OR u.id::text ILIKE $${i})`);params.push(`%${search}%`);i++;}
+    if(kycStatus){conditions.push(`u.kyc_status=$${i++}`);params.push(kycStatus);}
+    if(status){conditions.push(`u.status=$${i++}`);params.push(status);}
+    const where=conditions.join(' AND ');
+    const pageParams=[...params,Math.min(Math.max(parseInt(limit)||20,1),100),Math.max(parseInt(offset)||0,0)];
+    const result=await query(`SELECT u.id,u.email,u.first_name,u.last_name,u.country,u.kyc_level,u.kyc_status,u.status,u.created_at,u.last_login_at,
+      COALESCE((SELECT json_agg(json_build_object('symbol',w.symbol,'total_balance',w.total_balance,'locked_balance',w.locked_balance) ORDER BY w.symbol) FROM wallets w WHERE w.user_id=u.id),'[]'::json) AS wallets
+      FROM users u WHERE ${where} ORDER BY u.created_at DESC LIMIT $${i} OFFSET $${i+1}`,pageParams);
+    const total=await query(`SELECT COUNT(*) FROM users u WHERE ${where}`,params);
+    res.json({users:result.rows,total:parseInt(total.rows[0].count)});
+  } catch(err){next(err);}
+});
+
+adminRouter.get('/users/:id', async (req, res, next) => {
+  try {
+    const user = await query(`SELECT id,email,first_name,last_name,phone,country,kyc_level,kyc_status,status,created_at,last_login_at FROM users WHERE id=$1`, [req.params.id]);
+    if (!user.rows.length) return res.status(404).json({ error: 'User not found.' });
+    const wallets = await query('SELECT symbol,total_balance,locked_balance,(total_balance-locked_balance) AS available_balance FROM wallets WHERE user_id=$1 ORDER BY symbol', [req.params.id]);
+    const transactions = await query('SELECT id,type,symbol,amount,status,note,tx_hash,created_at FROM transactions WHERE user_id=$1 ORDER BY created_at DESC LIMIT 50', [req.params.id]);
+    res.json({ user:user.rows[0], wallets:wallets.rows, transactions:transactions.rows });
   } catch (err) { next(err); }
 });
 
@@ -305,19 +323,40 @@ adminRouter.post('/withdrawals/:id/approve', async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-adminRouter.post('/withdrawals/:id/reject', async (req, res, next) => {
+adminRouter.post('/withdrawals/:id/mark-paid', async (req, res, next) => {
+  const { getClient } = require('../models/db');
+  const client = await getClient();
   try {
-    const { reason } = req.body;
-    const tx = await query("SELECT * FROM transactions WHERE id=$1 AND status='pending_review'", [req.params.id]);
-    if (!tx.rows.length) return res.status(404).json({ error: 'Withdrawal not found.' });
-    const t = tx.rows[0];
-    await query("UPDATE transactions SET status='failed', admin_note=$1 WHERE id=$2", [reason || 'Rejected by admin', t.id]);
-    // Unlock the balance
-    await query('UPDATE wallets SET locked_balance = GREATEST(0, locked_balance - $1) WHERE user_id=$2 AND symbol=$3', [parseFloat(t.amount)+parseFloat(t.fee), t.user_id, t.symbol]);
-    await require('../services/notifications').notifyUser(t.user_id, 'withdrawal', `Withdrawal rejected: ${reason || 'See support for details.'}`);
-    await require('../services/audit').auditLog({ adminId: req.user.id, action: 'withdrawal_rejected', entityId: t.id, newValue: { reason } });
-    res.json({ message: 'Withdrawal rejected and balance unlocked.' });
-  } catch (err) { next(err); }
+    await client.query('BEGIN');
+    const tx=await client.query(`SELECT * FROM transactions WHERE id=$1 AND type='withdrawal' AND status='pending_review' FOR UPDATE`,[req.params.id]);
+    if(!tx.rows.length){await client.query('ROLLBACK');return res.status(404).json({error:'Pending withdrawal not found.'});}
+    const t=tx.rows[0];
+    const wallet=await client.query(`UPDATE wallets SET total_balance=total_balance-$1,locked_balance=GREATEST(0,locked_balance-$1)
+      WHERE user_id=$2 AND symbol=$3 AND total_balance >= $1 AND locked_balance >= $1 RETURNING total_balance,locked_balance`,[t.amount,t.user_id,t.symbol]);
+    if(!wallet.rows.length){await client.query('ROLLBACK');return res.status(409).json({error:'Wallet balance/lock does not match this withdrawal. Manual reconciliation required.'});}
+    await client.query(`UPDATE transactions SET status='completed',reviewed_by=$1,reviewed_at=NOW(),completed_at=NOW(),admin_note=$2 WHERE id=$3`,[req.user.id,req.body.note||'Payout sent manually by admin',t.id]);
+    await client.query('COMMIT');
+    await require('../services/notifications').notifyUser(t.user_id,'withdrawal',`Your withdrawal of ${t.amount} ${t.symbol} has been marked as paid.`);
+    await require('../services/audit').auditLog({adminId:req.user.id,action:'withdrawal_marked_paid',entityId:t.id,newValue:{amount:t.amount,symbol:t.symbol,note:req.body.note}});
+    res.json({message:'Withdrawal marked as paid and wallet updated.',wallet:wallet.rows[0]});
+  } catch(err){try{await client.query('ROLLBACK')}catch(_){} next(err)} finally{client.release()}
+});
+
+adminRouter.post('/withdrawals/:id/reject', async (req, res, next) => {
+  const { getClient }=require('../models/db'); const client=await getClient();
+  try{
+    await client.query('BEGIN');
+    const tx=await client.query(`SELECT * FROM transactions WHERE id=$1 AND type='withdrawal' AND status='pending_review' FOR UPDATE`,[req.params.id]);
+    if(!tx.rows.length){await client.query('ROLLBACK');return res.status(404).json({error:'Withdrawal not found or already processed.'});}
+    const t=tx.rows[0];
+    const unlocked=await client.query(`UPDATE wallets SET locked_balance=GREATEST(0,locked_balance-$1) WHERE user_id=$2 AND symbol=$3 RETURNING id`,[t.amount,t.user_id,t.symbol]);
+    if(!unlocked.rows.length){await client.query('ROLLBACK');return res.status(409).json({error:'Wallet not found; withdrawal requires manual reconciliation.'});}
+    await client.query(`UPDATE transactions SET status='failed',admin_note=$1,reviewed_by=$2,reviewed_at=NOW() WHERE id=$3`,[req.body.reason||'Rejected by admin',req.user.id,t.id]);
+    await client.query('COMMIT');
+    await require('../services/notifications').notifyUser(t.user_id,'withdrawal',`Withdrawal rejected: ${req.body.reason||'See support for details.'}`);
+    await require('../services/audit').auditLog({adminId:req.user.id,action:'withdrawal_rejected',entityId:t.id,newValue:{reason:req.body.reason}});
+    res.json({message:'Withdrawal rejected and reserved balance released.'});
+  }catch(err){try{await client.query('ROLLBACK')}catch(_){} next(err)}finally{client.release()}
 });
 
 adminRouter.get('/disputes', async (req, res, next) => {
@@ -374,17 +413,20 @@ adminRouter.post('/disputes/:id/resolve', async (req, res, next) => {
 
 adminRouter.get('/stats', async (req, res, next) => {
   try {
-    const [users, vol24h, fees24h, pendingActions] = await Promise.all([
+    const [users, vol24h, fees24h, pendingActions, pendingDeposits, pendingWithdrawals, pendingKyc, openDisputes] = await Promise.all([
       query('SELECT COUNT(*) FROM users'),
       query("SELECT COALESCE(SUM(quote_quantity),0) as vol FROM trades WHERE created_at > NOW() - INTERVAL '24 hours'"),
       query("SELECT COALESCE(SUM(buyer_fee+seller_fee),0) as fees FROM trades WHERE created_at > NOW() - INTERVAL '24 hours'"),
       query("SELECT (SELECT COUNT(*) FROM transactions WHERE status='pending_review') + (SELECT COUNT(*) FROM kyc_documents WHERE status='pending') + (SELECT COUNT(*) FROM disputes WHERE status IN ('open','in_review')) as total"),
+      query("SELECT COUNT(*) FROM transactions WHERE type='deposit' AND status='pending_review'"),
+      query("SELECT COUNT(*) FROM transactions WHERE type='withdrawal' AND status='pending_review'"),
+      query("SELECT COUNT(*) FROM kyc_documents WHERE status='pending'"),
+      query("SELECT COUNT(*) FROM disputes WHERE status IN ('open','in_review')"),
     ]);
     res.json({
-      totalUsers:     parseInt(users.rows[0].count),
-      volume24h:      parseFloat(vol24h.rows[0].vol),
-      fees24h:        parseFloat(fees24h.rows[0].fees),
-      pendingActions: parseInt(pendingActions.rows[0].total),
+      totalUsers:parseInt(users.rows[0].count), volume24h:parseFloat(vol24h.rows[0].vol), fees24h:parseFloat(fees24h.rows[0].fees),
+      pendingActions:parseInt(pendingActions.rows[0].total), pendingDeposits:parseInt(pendingDeposits.rows[0].count),
+      pendingWithdrawals:parseInt(pendingWithdrawals.rows[0].count), pendingKyc:parseInt(pendingKyc.rows[0].count), openDisputes:parseInt(openDisputes.rows[0].count),
     });
   } catch (err) { next(err); }
 });
@@ -529,39 +571,35 @@ adminRouter.get('/transactions', async (req, res, next) => {
 
 // Manual balance adjustment (admin credit/debit)
 adminRouter.post('/users/:id/balance-adjust', async (req, res, next) => {
+  const { getClient } = require('../models/db');
+  const client = await getClient();
   try {
-    const { symbol, amount, type, note } = req.body; // type: 'credit'|'debit'
-    if (!symbol || !amount || !type) return res.status(400).json({ error: 'symbol, amount, type required.' });
-    const amt = parseFloat(amount);
-    if (isNaN(amt) || amt <= 0) return res.status(400).json({ error: 'Invalid amount.' });
-
-    if (type === 'credit') {
-      await query(`
-        INSERT INTO wallets (user_id, symbol, total_balance, locked_balance)
-        VALUES ($1,$2,$3,0)
-        ON CONFLICT (user_id, symbol) DO UPDATE SET total_balance = wallets.total_balance + $3
-      `, [req.params.id, symbol.toUpperCase(), amt]);
-      await query(`
-        INSERT INTO transactions (user_id, type, symbol, amount, status, note, reviewed_by)
-        VALUES ($1,'deposit',$2,$3,'completed',$4,$5)
-      `, [req.params.id, symbol.toUpperCase(), amt, note || 'Admin credit', req.user.id]);
-    } else {
-      await query(`
-        UPDATE wallets SET total_balance = GREATEST(0, total_balance - $1)
-        WHERE user_id=$2 AND symbol=$3
-      `, [amt, req.params.id, symbol.toUpperCase()]);
-      await query(`
-        INSERT INTO transactions (user_id, type, symbol, amount, status, note, reviewed_by)
-        VALUES ($1,'withdrawal',$2,$3,'completed',$4,$5)
-      `, [req.params.id, symbol.toUpperCase(), amt, note || 'Admin debit', req.user.id]);
+    const { symbol, amount, type, note } = req.body;
+    const sym = String(symbol || '').trim().toUpperCase();
+    const amt = Number(amount);
+    if (!/^[A-Z0-9]{2,20}$/.test(sym) || !Number.isFinite(amt) || amt <= 0 || !['credit','debit'].includes(type)) {
+      return res.status(400).json({ error: 'A valid asset, positive amount, and credit/debit type are required.' });
     }
-
+    if (String(note || '').length > 500) return res.status(400).json({ error: 'Note must be 500 characters or fewer.' });
+    await client.query('BEGIN');
+    const user = await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE', [req.params.id]);
+    if (!user.rows.length) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'User not found.' }); }
+    let wallet;
+    if (type === 'credit') {
+      wallet = await client.query(`INSERT INTO wallets (user_id,symbol,total_balance,locked_balance) VALUES ($1,$2,$3,0)
+        ON CONFLICT(user_id,symbol) DO UPDATE SET total_balance=wallets.total_balance+$3 RETURNING total_balance,locked_balance`, [req.params.id,sym,amt]);
+    } else {
+      wallet = await client.query(`UPDATE wallets SET total_balance=total_balance-$1
+        WHERE user_id=$2 AND symbol=$3 AND total_balance-locked_balance >= $1 RETURNING total_balance,locked_balance`, [amt,req.params.id,sym]);
+      if (!wallet.rows.length) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Insufficient available balance for this debit.' }); }
+    }
+    await client.query(`INSERT INTO transactions (user_id,type,symbol,amount,status,note,reviewed_by,reviewed_at,completed_at)
+      VALUES ($1,$2,$3,$4,'completed',$5,$6,NOW(),NOW())`, [req.params.id,type === 'credit' ? 'deposit' : 'withdrawal',sym,amt,note || `Admin ${type}`,req.user.id]);
+    await client.query('COMMIT');
     const { notifyUser: nu } = require('../services/notifications');
-    await nu(req.params.id, type === 'credit' ? 'deposit' : 'withdrawal',
-      `Account ${type === 'credit' ? 'credited' : 'debited'}: ${amt} ${symbol}`,
-      { body: note || `Balance adjusted by admin.` }
-    );
-    await require('../services/audit').auditLog({ adminId: req.user.id, action: `admin_balance_${type}`, entityId: req.params.id, newValue: { symbol, amount: amt, note } });
-    res.json({ message: `User balance ${type}ed: ${amt} ${symbol}` });
-  } catch (err) { next(err); }
+    await nu(req.params.id, type === 'credit' ? 'deposit' : 'withdrawal', `Account ${type}ed: ${amt} ${sym}`, { body: note || `Balance adjusted by admin.` });
+    await require('../services/audit').auditLog({ adminId:req.user.id, action:`admin_balance_${type}`, entityId:req.params.id, newValue:{symbol:sym,amount:amt,note} });
+    res.json({ message:`User balance ${type}ed: ${amt} ${sym}`, wallet:wallet.rows[0] });
+  } catch (err) { try { await client.query('ROLLBACK'); } catch (_) {} next(err); }
+  finally { client.release(); }
 });

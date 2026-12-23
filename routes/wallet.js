@@ -12,8 +12,8 @@
  * Withdrawal rules:
  *   - KYC Level 2 required (anti-bot identity check)
  *   - Admin manually approves every withdrawal
- *   - System is on hold until WITHDRAWALS_LIVE=true
- *   - UI shows maintenance notice but looks fully functional
+ *   - Withdrawal requests are queued for manual admin review
+ *   - Funds remain reserved until the admin marks the external payout as paid or rejects the request
  */
 'use strict';
 const router = require('express').Router();
@@ -22,7 +22,7 @@ const { redis }  = require('../services/redis');
 const { authenticate, requireKYC } = require('../middleware/auth');
 const { auditLog }   = require('../services/audit');
 const { notifyUser } = require('../services/notifications');
-const { getOrCreateDepositAddress } = require('../services/custody');
+const { getOrCreateDepositAddress, MIN_DEPOSIT } = require('../services/custody');
 const { submitDeposit } = require('../services/depositMonitor');
 const { logger } = require('../services/logger');
 
@@ -78,16 +78,12 @@ router.get('/deposit-address', async (req, res, next) => {
 router.post('/deposit/submit', async (req, res, next) => {
   try {
     const { symbol, network, txHash, amount } = req.body;
-    if (!symbol || !network || !txHash || !amount) {
-      return res.status(400).json({ error: 'symbol, network, txHash, and amount are required.' });
+    const sym=String(symbol||'').toUpperCase(), net=String(network||'').toLowerCase(), amt=Number(amount);
+    if (!SUPPORTED_ASSETS.includes(sym) || !NETWORKS[sym]?.includes(net) || !txHash || !Number.isFinite(amt) || amt <= 0) {
+      return res.status(400).json({ error: 'Provide a supported asset, matching network, transaction hash and positive amount.' });
     }
-    const result = await submitDeposit({
-      userId:  req.user.id,
-      symbol:  symbol.toUpperCase(),
-      network: network.toLowerCase(),
-      txHash:  txHash.trim(),
-      amount:  parseFloat(amount),
-    });
+    if (amt < (MIN_DEPOSIT[sym] || 0)) return res.status(400).json({ error: `Minimum deposit is ${MIN_DEPOSIT[sym]} ${sym}.` });
+    const result = await submitDeposit({ userId:req.user.id, symbol:sym, network:net, txHash:String(txHash).trim(), amount:amt });
     res.status(201).json({
       message: 'Deposit submitted. We\'ll credit your balance once it\'s verified — usually within a few hours.',
       ...result,
@@ -100,72 +96,39 @@ router.post('/deposit/submit', async (req, res, next) => {
   }
 });
 
-// ── WITHDRAW — KYC required, on hold until launch ──
+// ── WITHDRAW — KYC required, manual admin payout ──
 router.post('/withdraw', requireKYC(2), async (req, res, next) => {
+  const { getClient } = require('../models/db');
+  const client = await getClient();
   try {
-    const live = process.env.WITHDRAWALS_LIVE === 'true';
-    if (!live) {
-      logger.info(`Withdrawal attempt by ${req.user.id} — system not live`);
-      return res.status(503).json({
-        error: 'Withdrawals are temporarily under maintenance.',
-        message: 'Our withdrawal system is being upgraded. Your funds are safe and your balance is unchanged. We will notify you when withdrawals are available.',
-        status: 'maintenance',
-      });
-    }
-
     const { symbol, network, address, amount, twoFACode } = req.body;
-    const sym = symbol?.toUpperCase();
-    if (!sym || !address || !amount) {
-      return res.status(400).json({ error: 'symbol, network, address, amount are required.' });
+    const sym = String(symbol || '').toUpperCase();
+    const net = String(network || NETWORKS[sym]?.[0] || '').toLowerCase();
+    const amt = Number(amount);
+    if (!SUPPORTED_ASSETS.includes(sym) || !NETWORKS[sym]?.includes(net) || !address || String(address).trim().length < 8 || !Number.isFinite(amt) || amt <= 0) {
+      return res.status(400).json({ error: 'Provide a valid asset, network, destination address and positive amount.' });
     }
-
-    // Verify 2FA if enabled
-    const userResult = await query('SELECT two_fa_secret, two_fa_enabled FROM users WHERE id=$1', [req.user.id]);
+    const userResult = await query('SELECT two_fa_secret,two_fa_enabled FROM users WHERE id=$1', [req.user.id]);
     const user = userResult.rows[0];
-    if (user.two_fa_enabled) {
+    if (user?.two_fa_enabled) {
       if (!twoFACode) return res.status(400).json({ error: '2FA code required.' });
       const speakeasy = require('speakeasy');
-      const valid = speakeasy.totp.verify({ secret: user.two_fa_secret, encoding: 'base32', token: twoFACode, window: 1 });
-      if (!valid) return res.status(401).json({ error: 'Invalid 2FA code.' });
+      if (!speakeasy.totp.verify({ secret:user.two_fa_secret, encoding:'base32', token:twoFACode, window:1 })) return res.status(401).json({ error:'Invalid 2FA code.' });
     }
-
-    const amt = parseFloat(amount);
-    if (isNaN(amt) || amt <= 0) return res.status(400).json({ error: 'Invalid amount.' });
-
-    // Check balance
-    const walletResult = await query(
-      'SELECT total_balance, locked_balance FROM wallets WHERE user_id=$1 AND symbol=$2',
-      [req.user.id, sym]
-    );
-    const wallet = walletResult.rows[0];
-    const available = wallet ? (parseFloat(wallet.total_balance) - parseFloat(wallet.locked_balance)) : 0;
-    if (available < amt) {
-      return res.status(400).json({ error: `Insufficient balance. Available: ${available.toFixed(8)} ${sym}.` });
-    }
-
-    // Lock balance and create pending_review record
-    await query('UPDATE wallets SET locked_balance = locked_balance + $1 WHERE user_id=$2 AND symbol=$3',
-      [amt, req.user.id, sym]);
-    const txResult = await query(`
-      INSERT INTO transactions (user_id, type, symbol, network, amount, fee, status, to_address, note)
-      VALUES ($1,'withdrawal',$2,$3,$4,0,'pending_review',$5,'Awaiting admin approval')
-      RETURNING id
-    `, [req.user.id, sym, network || NETWORKS[sym]?.[0], amt, address]);
-
-    await redis.rpush('withdrawal_queue', JSON.stringify({
-      txId: txResult.rows[0].id, userId: req.user.id,
-      symbol: sym, network, amount: amt, fee: 0, address,
-    }));
-
-    await notifyUser(req.user.id, 'withdrawal', `Withdrawal of ${amt} ${sym} is pending review`);
-    await auditLog({ userId: req.user.id, action: 'withdrawal_submitted', entityId: txResult.rows[0].id, ip: req.ip });
-
-    res.json({
-      message: 'Withdrawal request received. You will be notified once processed.',
-      txId: txResult.rows[0].id,
-      status: 'pending_review',
-    });
-  } catch (err) { next(err); }
+    await client.query('BEGIN');
+    const wallet = await client.query('SELECT total_balance,locked_balance FROM wallets WHERE user_id=$1 AND symbol=$2 FOR UPDATE',[req.user.id,sym]);
+    if (!wallet.rows.length) { await client.query('ROLLBACK'); return res.status(400).json({error:`No ${sym} wallet found.`}); }
+    const available=Number(wallet.rows[0].total_balance)-Number(wallet.rows[0].locked_balance);
+    if (available < amt) { await client.query('ROLLBACK'); return res.status(400).json({error:`Insufficient available balance. Available: ${available} ${sym}.`}); }
+    await client.query('UPDATE wallets SET locked_balance=locked_balance+$1 WHERE user_id=$2 AND symbol=$3',[amt,req.user.id,sym]);
+    const tx=await client.query(`INSERT INTO transactions (user_id,type,symbol,network,amount,fee,status,to_address,note)
+      VALUES ($1,'withdrawal',$2,$3,$4,0,'pending_review',$5,'Awaiting manual admin payout') RETURNING id`,[req.user.id,sym,net,amt,String(address).trim()]);
+    await client.query('COMMIT');
+    await notifyUser(req.user.id,'withdrawal',`Withdrawal request for ${amt} ${sym} submitted for admin review.`);
+    await auditLog({userId:req.user.id,action:'withdrawal_submitted',entityId:tx.rows[0].id,ip:req.ip});
+    res.status(201).json({message:'Withdrawal request submitted. An administrator will review it and manually process the payout.',txId:tx.rows[0].id,status:'pending_review'});
+  } catch(err) { try { await client.query('ROLLBACK'); } catch (_) {} next(err); }
+  finally { client.release(); }
 });
 
 // ── TRANSACTION HISTORY ───────────────────────
@@ -214,11 +177,14 @@ router.get('/withdrawal-addresses', async (req, res, next) => {
 
 router.post('/withdrawal-addresses', async (req, res, next) => {
   try {
-    const { label, symbol, network, address } = req.body;
-    if (!symbol || !address) return res.status(400).json({ error: 'symbol and address are required.' });
+    const { label, symbol, network, address, twoFACode } = req.body;
+    const sym=String(symbol||'').toUpperCase(), net=String(network||'').toLowerCase(), addr=String(address||'').trim();
+    if (!SUPPORTED_ASSETS.includes(sym) || !NETWORKS[sym]?.includes(net) || addr.length < 8 || addr.length > 200 || String(label||'').length > 100) return res.status(400).json({ error: 'Provide a valid asset, matching network, address and label.' });
+    const account=await query('SELECT two_fa_secret,two_fa_enabled FROM users WHERE id=$1',[req.user.id]);
+    if(account.rows[0]?.two_fa_enabled){const speakeasy=require('speakeasy');if(!twoFACode||!speakeasy.totp.verify({secret:account.rows[0].two_fa_secret,encoding:'base32',token:twoFACode,window:1}))return res.status(401).json({error:'A valid 2FA code is required.'});}
     const result = await query(
       'INSERT INTO withdrawal_addresses (user_id,label,symbol,network,address,whitelisted) VALUES ($1,$2,$3,$4,$5,FALSE) RETURNING *',
-      [req.user.id, label || 'My Wallet', symbol.toUpperCase(), network || '', address]
+      [req.user.id, label || 'My Wallet', sym, net, addr]
     );
     res.status(201).json(result.rows[0]);
   } catch (err) { next(err); }

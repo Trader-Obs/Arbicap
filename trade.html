@@ -366,7 +366,7 @@ const EXCHANGE_CONFIG = {
   // Binance REST for historical candles (free, no auth for public data)
   binanceRest: 'https://data-api.binance.vision/api/v3',
   // Your own API base (replace when your backend is ready)
-  ownApiBase: 'https://api.arbicap.vercel.app/v1',
+  ownApiBase: (window.APP && APP.apiBase) || 'https://arbicap-production-4ba6df1a.up.railway.app/api',
   // Fee
   makerFee: 0.001,
   takerFee: 0.001,
@@ -389,6 +389,7 @@ const STATE = {
   openOrders: [],
   watchlist: JSON.parse(localStorage.getItem('watchlist') || '[]'),
   isLoggedIn: !!localStorage.getItem('broker_token'),
+  balances: {},
   ws: null,
   wsKline: null,
   pingInterval: null,
@@ -821,12 +822,13 @@ function setSide(side) {
   document.getElementById('oe-sell').className = `oe-tab${side==='sell'?' sell':''}`;
   document.getElementById('oe-submit').className = `btn btn-full${side==='buy'?' btn-green':' btn-red'}`;
   document.getElementById('oe-submit').textContent = `${side==='buy'?'Buy':'Sell'} ${STATE.baseSym}`;
-  document.getElementById('oe-avail').textContent  = side === 'buy' ? '12,840.50 USDT' : '0.1842 BTC';
+  refreshTradeBalances();
   document.getElementById('oe-sum-total').className = `mono ${side==='buy'?'text-green':'text-red'}`;
   oeUpdateSummary();
 }
 
 function setOType(el, type) {
+  if (type === 'market') { showToast('Market orders are temporarily unavailable while execution safeguards are validated. Use a limit or stop-limit order.', 'warning', 5000); const limitBtn=[...document.querySelectorAll('.oe-type-btn')].find(b=>b.textContent.trim().toLowerCase()==='limit'); if(limitBtn) setOType(limitBtn,'limit'); return; }
   STATE.orderType = type;
   document.querySelectorAll('.oe-type-btn').forEach(b => b.classList.remove('active'));
   el.classList.add('active');
@@ -850,7 +852,7 @@ function oeCalcAmount() {
 }
 
 function oePct(pct) {
-  const avail = STATE.side === 'buy' ? 12840.50 : 0.1842;
+  const avail = Number(STATE.balances[STATE.side === 'buy' ? STATE.quoteSym : STATE.baseSym] || 0);
   const price = parseFloat(document.getElementById('oe-price').value) || STATE.lastPrice;
   if (STATE.side === 'buy') {
     document.getElementById('oe-total').value = (avail * pct / 100).toFixed(2);
@@ -871,37 +873,32 @@ function oeUpdateSummary() {
   document.getElementById('oe-sum-total').textContent = total > 0 ? `$${(total + (STATE.side==='buy' ? fee : 0)).toFixed(2)}` : '—';
 }
 
-function placeOrder() {
+async function refreshTradeBalances() {
+  if (!STATE.isLoggedIn || !window.APP) return;
+  try {
+    const data = await API.get('/wallet/balances');
+    STATE.balances = Object.fromEntries((data.balances || []).map(w => [w.symbol, Math.max(0, Number(w.total_balance)-Number(w.locked_balance))]));
+    const asset = STATE.side === 'buy' ? STATE.quoteSym : STATE.baseSym;
+    const available = Number(STATE.balances[asset] || 0);
+    const el = document.getElementById('oe-avail'); if (el) el.textContent = `${available.toFixed(8)} ${asset}`;
+  } catch (e) { showToast(e.error || e.message || 'Could not load trading balance.', 'error'); }
+}
+
+async function placeOrder() {
   if (!STATE.isLoggedIn) { window.location.href = 'login.html'; return; }
-  const price  = parseFloat(document.getElementById('oe-price').value)  || STATE.lastPrice;
+  const price = parseFloat(document.getElementById('oe-price').value) || STATE.lastPrice;
   const amount = parseFloat(document.getElementById('oe-amount').value) || 0;
   if (amount <= 0) { showToast('Enter a valid amount', 'error'); return; }
-
-  // ── BACKEND INTEGRATION POINT ──────────────────────
-  // Replace this mock with a real API call:
-  // fetch(`${EXCHANGE_CONFIG.ownApiBase}/orders`, {
-  //   method: 'POST',
-  //   headers: { 'Authorization': `Bearer ${localStorage.getItem('broker_token')}`, 'Content-Type': 'application/json' },
-  //   body: JSON.stringify({ symbol: STATE.symbol, side: STATE.side, type: STATE.orderType, price, quantity: amount })
-  // }).then(r => r.json()).then(order => addOpenOrder(order));
-  // ───────────────────────────────────────────────────
-
-  const order = {
-    id: 'ORD-' + Date.now(),
-    time: new Date().toLocaleTimeString(),
-    pair: STATE.displaySymbol,
-    type: STATE.orderType,
-    side: STATE.side,
-    price: price.toFixed(2),
-    amount: amount.toFixed(6),
-    filled: 0,
-    status: 'Open',
-  };
-  addOpenOrder(order);
-  showToast(`${STATE.side==='buy'?'Buy order':'Sell order'} placed: ${amount.toFixed(4)} ${STATE.baseSym} @ $${price.toFixed(2)}`, 'success');
-  document.getElementById('oe-amount').value = '';
-  document.getElementById('oe-total').value  = '';
-  oeUpdateSummary();
+  const btn = document.getElementById('oe-submit'); if (btn) { btn.disabled = true; }
+  try {
+    const result = await API.post('/orders', { symbol:STATE.symbol, side:STATE.side, type:STATE.orderType==='stop'?'stop_limit':STATE.orderType, price:STATE.orderType==='market'?undefined:price, stopPrice:STATE.orderType==='stop'?(parseFloat(document.getElementById('oe-stop').value)||undefined):undefined, quantity:amount, timeInForce:'GTC' });
+    const o = result.order || result;
+    addOpenOrder({id:o.id,time:new Date(o.createdAt||Date.now()).toLocaleTimeString(),pair:STATE.displaySymbol,type:o.type||STATE.orderType,side:o.side||STATE.side,price:Number(o.price||price).toFixed(2),amount:Number(o.quantity||amount).toFixed(6),filled:Number(o.filledQty||0),status:o.status||'Open'});
+    showToast(result.message || 'Order submitted successfully.', 'success');
+    document.getElementById('oe-amount').value=''; document.getElementById('oe-total').value=''; oeUpdateSummary();
+    await refreshTradeBalances();
+  } catch(err) { showToast(err.error || err.message || 'Order could not be placed.', 'error'); }
+  finally { if (btn) btn.disabled=false; }
 }
 
 // ══════════════════════════════════════════════════════
@@ -929,22 +926,16 @@ function renderOpenOrders() {
     </div>`).join('');
 }
 
-function cancelOrder(id) {
-  // ── BACKEND INTEGRATION POINT ─────────────────────
-  // fetch(`${EXCHANGE_CONFIG.ownApiBase}/orders/${id}`, { method: 'DELETE', headers: { 'Authorization': `Bearer ${localStorage.getItem('broker_token')}` } });
-  // ──────────────────────────────────────────────────
-  STATE.openOrders = STATE.openOrders.filter(o => o.id !== id);
-  renderOpenOrders();
-  if (!STATE.openOrders.length) document.getElementById('oo-panel').style.display = 'none';
-  showToast('Order cancelled', 'success');
+async function cancelOrder(id) {
+  try { const res=await fetch(`${APP.apiBase}/orders/${encodeURIComponent(id)}`,{method:'DELETE',headers:API._headers()}); const data=await res.json(); if(!res.ok) throw new Error(data.error||'Cancellation failed');
+    STATE.openOrders=STATE.openOrders.filter(o=>o.id!==id); renderOpenOrders(); if(!STATE.openOrders.length) document.getElementById('oo-panel').style.display='none'; await refreshTradeBalances(); showToast(data.message||'Order cancelled.','success');
+  } catch(err) { showToast(err.message||'Could not cancel order.','error'); }
 }
 
-function cancelAllOrders(e) {
+async function cancelAllOrders(e) {
   e.stopPropagation();
-  STATE.openOrders = [];
-  renderOpenOrders();
-  document.getElementById('oo-panel').style.display = 'none';
-  showToast('All orders cancelled', 'success');
+  try { const result=await API.delete('/orders'); STATE.openOrders=[]; renderOpenOrders(); document.getElementById('oo-panel').style.display='none'; await refreshTradeBalances(); showToast(result.message||'All open orders cancelled.','success'); }
+  catch(err){showToast(err.error||err.message||'Could not cancel open orders.','error');}
 }
 
 let ooExpanded = true;
@@ -985,6 +976,7 @@ function checkAuth() {
 // ══════════════════════════════════════════════════════
 document.addEventListener('DOMContentLoaded', () => {
   checkAuth();
+if (STATE.isLoggedIn) { refreshTradeBalances(); API.get('/orders').then(d => { STATE.openOrders=(d.orders||[]).map(o=>({id:o.id,time:new Date(o.createdAt||Date.now()).toLocaleTimeString(),pair:o.symbol,type:o.type,side:o.side,price:Number(o.price||0).toFixed(2),amount:Number(o.quantity||0).toFixed(6),filled:Number(o.filledQty||0),status:o.status})); renderOpenOrders(); }).catch(()=>{}); }
   filteredPairs = PAIRS.filter(p => p.quote === 'USDT');
   renderPairList(filteredPairs);
   initChart();

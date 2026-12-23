@@ -30,9 +30,9 @@ async function query(text, params) {
 async function getClient() { return pool.connect(); }
 
 async function initDB() {
-  const client = await pool.connect();
-  try { await client.query('SELECT 1'); }
-  finally { client.release(); }
+  await pool.query('SELECT 1');
+  // Ensure schema and safe forward-compatible data migrations run at startup.
+  await migrate();
 }
 
 async function checkDB() {
@@ -497,7 +497,12 @@ async function migrate() {
   try {
     logger.info('Running database migration...');
     await client.query(SCHEMA);
-    logger.info('✅ Database schema created/verified');
+    await client.query('ALTER TABLE deposit_addresses DROP CONSTRAINT IF EXISTS deposit_addresses_address_key');
+    await client.query(`INSERT INTO wallets (user_id,symbol,total_balance,locked_balance)
+      SELECT u.id, a.symbol, 0, 0 FROM users u
+      CROSS JOIN unnest(ARRAY['USDT','BTC','ETH','BNB','SOL','XRP','LTC','ADA','DOGE','USDC']) AS a(symbol)
+      ON CONFLICT (user_id,symbol) DO NOTHING`);
+    logger.info('✅ Database schema created/verified; personal wallets provisioned');
   } catch (err) {
     logger.error('❌ Migration failed:', err);
     throw err;

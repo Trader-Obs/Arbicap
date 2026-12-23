@@ -188,7 +188,7 @@ function googleTranslateElementInit() {
             <!-- DEPOSIT PANEL -->
             <div class="action-body" id="panel-deposit">
               <div class="alert alert-info mb-14" style="font-size:0.8rem;">
-                All deposits go to our company wallet. Submit your transaction hash below and your balance is credited <strong>instantly</strong>. No minimum amount. No KYC required.
+                Submit your transaction hash and amount below. Your deposit remains <strong>pending until an administrator verifies and approves it</strong>. Your wallet is credited only after approval.
               </div>
 
               <div class="form-group mb-12">
@@ -352,14 +352,14 @@ function googleTranslateElementInit() {
 <div class="modal-overlay" id="add-addr-modal">
   <div class="modal">
     <div class="modal-header"><span class="modal-title">Add Withdrawal Address</span><button class="modal-close"><svg width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="4" y1="4" x2="16" y2="16"/><line x1="16" y1="4" x2="4" y2="16"/></svg></button></div>
-    <div class="form-group mb-12"><label class="form-label">Label</label><input type="text" class="form-input w-full" placeholder="e.g. My Ledger Wallet" /></div>
-    <div class="form-group mb-12"><label class="form-label">Asset</label><select class="form-select w-full"><option>BTC</option><option>ETH</option><option>USDT</option></select></div>
-    <div class="form-group mb-12"><label class="form-label">Network</label><select class="form-select w-full"><option>Bitcoin</option><option>Ethereum (ERC-20)</option><option>BNB Chain</option></select></div>
-    <div class="form-group mb-16"><label class="form-label">Address</label><input type="text" class="form-input w-full" placeholder="Paste address here..." /></div>
-    <div class="form-group mb-16"><label class="form-label">2FA Code (required)</label><input type="text" class="form-input w-full" placeholder="6-digit code" maxlength="6" /></div>
+    <div class="form-group mb-12"><label class="form-label">Label</label><input id="addr-label" type="text" class="form-input w-full" placeholder="e.g. My Ledger Wallet" /></div>
+    <div class="form-group mb-12"><label class="form-label">Asset</label><select id="addr-symbol" class="form-select w-full" onchange="updateSavedAddressNetworks(this.value)"><option>BTC</option><option>ETH</option><option>USDT</option><option>BNB</option><option>SOL</option><option>XRP</option><option>LTC</option><option>ADA</option><option>DOGE</option></select></div>
+    <div class="form-group mb-12"><label class="form-label">Network</label><select id="addr-network" class="form-select w-full"><option value="bitcoin">Bitcoin</option><option value="ethereum">Ethereum</option><option value="tron">Tron</option><option value="bsc">BNB Chain</option><option value="solana">Solana</option><option value="xrp">XRP</option><option value="litecoin">Litecoin</option><option value="cardano">Cardano</option><option value="dogecoin">Dogecoin</option></select></div>
+    <div class="form-group mb-16"><label class="form-label">Address</label><input id="addr-value" type="text" class="form-input w-full" placeholder="Paste address here..." /></div>
+    <div class="form-group mb-16"><label class="form-label">2FA Code (if enabled)</label><input id="addr-2fa" type="text" class="form-input w-full" placeholder="6-digit code" maxlength="6" /></div>
     <div style="display:flex;gap:10px;">
       <button class="btn btn-secondary" style="flex:1;" onclick="closeModal('add-addr-modal')">Cancel</button>
-      <button class="btn btn-primary" style="flex:1;" onclick="showToast('Address saved to address book','success');closeModal('add-addr-modal')">Save Address</button>
+      <button id="save-address-btn" class="btn btn-primary" style="flex:1;" onclick="saveWithdrawalAddress()">Save Address</button>
     </div>
   </div>
 </div>
@@ -368,49 +368,24 @@ function googleTranslateElementInit() {
 <script src="app.js"></script>
 <script>
   const ASSETS = [];
-
-  function renderAssets() {
-    const hideZero = document.getElementById('hide-zero')?.checked;
-    const data = hideZero ? ASSETS.filter(a => parseFloat(a.total) > 0) : ASSETS;
-
-    if (!data.length) {
-      document.getElementById('asset-list').innerHTML = `
-        <div style="padding:22px 16px;text-align:center;color:var(--text-muted);font-size:0.85rem;">
-          No asset holdings yet
-        </div>
-      `;
-      return;
-    }
-
-    document.getElementById('asset-list').innerHTML = data.map(a => {
-      const usd = (parseFloat(a.total) * a.price).toFixed(2);
-      return `<div class="asset-row">
-        <div class="asset-info"><div class="coin-icon ${a.icon}" style="width:28px;height:28px;font-size:0.65rem;">${a.label}</div><div class="asset-name-block"><div class="name">${a.sym}</div><div class="full">${a.name}</div></div></div>
-        <div><div class="asset-bal">${a.total}</div><div class="asset-bal-usd">$${parseFloat(usd).toLocaleString('en-US',{minimumFractionDigits:2})}</div></div>
-        <div class="asset-bal">${a.avail}</div>
-        <div class="asset-bal text-muted">${a.locked}</div>
-        <div class="asset-row-btns">
-          <button class="btn btn-primary btn-sm" style="font-size:0.72rem;padding:4px 8px;" onclick="setAction('deposit')">Deposit</button>
-          <button class="btn btn-secondary btn-sm" style="font-size:0.72rem;padding:4px 8px;" onclick="setAction('withdraw')">Withdraw</button>
-        </div>
-      </div>`;
-    }).join('');
+  const ASSET_META = { BTC:['Bitcoin','coin-btc'],ETH:['Ethereum','coin-eth'],USDT:['Tether','coin-usdt'],USDC:['USD Coin','coin-usdc'],BNB:['BNB','coin-bnb'],SOL:['Solana','coin-sol'],XRP:['XRP','coin-xrp'],LTC:['Litecoin','coin-ltc'],ADA:['Cardano','coin-ada'],DOGE:['Dogecoin','coin-doge'],MATIC:['Polygon','coin-matic'],AVAX:['Avalanche','coin-avax'] };
+  async function loadWalletData() {
+    if (!Auth.isLoggedIn()) return;
+    try {
+      const [balanceData, historyData, addressData] = await Promise.all([API.get('/wallet/balances'), API.get('/wallet/transactions',{limit:50}), API.get('/wallet/withdrawal-addresses')]);
+      ASSETS.splice(0, ASSETS.length, ...(balanceData.balances || []).map(w => {
+        const sym=w.symbol, meta=ASSET_META[sym] || [sym,`coin-${sym.toLowerCase()}`];
+        const total=Number(w.total_balance||0), locked=Number(w.locked_balance||0);
+        return {sym,name:meta[0],icon:meta[1],label:sym.slice(0,1),total:total.toFixed(8),avail:(total-locked).toFixed(8),locked:locked.toFixed(8),price:sym==='USDT'||sym==='USDC'?1:0};
+      }));
+      renderAssets();
+      if (typeof updateWithdrawAsset === 'function' && document.getElementById('with-asset')) updateWithdrawAsset(document.getElementById('with-asset').value);
+      const rows=(historyData.transactions||[]).map(t=>({type:t.type,sym:t.symbol,amount:(['withdrawal','trade_fee'].includes(t.type)?'-':'+')+Number(t.amount).toFixed(8),date:new Date(t.created_at).toLocaleString(),status:t.status,hash:t.tx_hash||'Internal',cls:t.type==='deposit'?'deposit':'withdraw',icon:t.type==='deposit'?'↓':'↑'}));
+      renderWithdrawalAddresses(addressData.addresses||[]);
+      document.getElementById('history-rows').innerHTML=rows.length?rows.map(h=>`<div class="history-row"><div>${h.type}</div><div>${h.sym}</div><div class="mono">${h.amount}</div><div class="caption">${h.date}</div><div>${h.status}</div><div class="mono">${h.hash}</div></div>`).join(''):`<div style="padding:24px;text-align:center;color:var(--text-muted);">No transaction history yet</div>`;
+    } catch(err) { showToast(err.error || err.message || 'Unable to load wallet balances.', 'error'); }
   }
   renderAssets();
-
-  const HISTORY = [];
-
-  document.getElementById('history-rows').innerHTML = HISTORY.length
-    ? HISTORY.map(h => `
-      <div class="history-row">
-        <div class="flex gap-8 items-center"><div class="hist-type-icon ${h.cls}">${h.icon}</div><span style="font-size:0.82rem;font-weight:500;text-transform:capitalize;">${h.type}</span></div>
-        <div class="flex gap-6 items-center"><span class="coin-icon coin-${h.sym.toLowerCase()}" style="width:20px;height:20px;font-size:0.55rem;">${h.sym[0]}</span><span style="font-weight:600;">${h.sym}</span></div>
-        <div class="mono ${h.amount.startsWith('+') ? 'text-green' : 'text-red'}" style="font-size:0.85rem;">${h.amount}</div>
-        <div class="caption">${h.date}</div>
-        <div><span class="badge ${h.status==='Pending'?'badge-yellow':h.status==='Completed'||h.status==='Confirmed'?'badge-green':'badge-blue'}">${h.status}</span></div>
-        <div><span class="mono" style="font-size:0.72rem;color:var(--text-muted);">${h.hash}</span> ${h.hash!=='Internal'&&!h.hash.startsWith('Pending')&&!h.hash.startsWith('P2P')?`<button onclick="copyToClipboard('${h.hash}','Hash')" style="background:none;border:none;cursor:pointer;color:var(--accent);font-size:0.8rem;">⎘</button>`:''}</div>
-      </div>`).join('')
-    : `<div style="padding:24px 16px;text-align:center;color:var(--text-muted);font-size:0.85rem;">No transaction history yet</div>`;
 
   function setAction(action) {
     ['deposit','withdraw'].forEach(a => {
@@ -426,36 +401,44 @@ function googleTranslateElementInit() {
     document.getElementById('fiat-withdraw-body').style.display = mode === 'withdraw' ? '' : 'none';
   }
 
+
+  const WITHDRAW_NETWORKS={BTC:['bitcoin'],ETH:['ethereum'],USDT:['ethereum','tron','bsc'],BNB:['bsc'],SOL:['solana'],XRP:['xrp'],LTC:['litecoin'],ADA:['cardano'],DOGE:['dogecoin']};
+  function updateWithdrawAsset(sym){
+    document.getElementById('with-sym').textContent=sym;
+    const select=document.getElementById('with-network');
+    select.innerHTML=(WITHDRAW_NETWORKS[sym]||[]).map(n=>`<option value="${n}">${n}</option>`).join('');
+    const asset=ASSETS.find(a=>a.sym===sym); document.getElementById('with-available').textContent=asset?asset.avail:`0 ${sym}`;
+  }
+  function setMaxWithdraw(){const sym=document.getElementById('with-asset').value;const asset=ASSETS.find(a=>a.sym===sym);document.getElementById('with-amount').value=asset?Number(asset.avail):0;}
+  async function submitWithdrawForm(){
+    const sym=document.getElementById('with-asset').value, network=document.getElementById('with-network').value;
+    const address=document.getElementById('with-addr').value.trim(), amount=Number(document.getElementById('with-amount').value), twoFACode=document.getElementById('with-2fa').value.trim();
+    if(!address||!Number.isFinite(amount)||amount<=0)return showToast('Enter a valid destination address and amount.','error');
+    const btn=document.querySelector('#panel-withdraw button[onclick="submitWithdrawForm()"]');if(btn){btn.disabled=true;btn.textContent='Submitting…';}
+    try{const result=await API.post('/wallet/withdraw',{symbol:sym,network,address,amount,twoFACode});showToast(result.message||'Withdrawal request submitted for admin review.','success',5000);document.getElementById('with-addr').value='';document.getElementById('with-amount').value='';document.getElementById('with-2fa').value='';await loadWalletData();}
+    catch(err){showToast(err.error||err.message||'Withdrawal request failed.','error');}
+    finally{if(btn){btn.disabled=false;btn.textContent='Submit Withdrawal';}}
+  }
+
   // ── COMPANY WALLET ADDRESSES ─────────────────
   // Real deposit addresses for each wallet network.
-  const COMPANY_WALLETS = {
-    BTC:  { bitcoin:   'bc1q2wq47jdrsjh2unsx0297qewvqpjwr29ruqrev0' },
-    ETH:  { ethereum:  '0xc8E8CEc49e463D9eb650EC4f6109118DA5e49fA7' },
-    USDT: { ethereum:  '0xc8E8CEc49e463D9eb650EC4f6109118DA5e49fA7', tron: 'TBkKwSah9aV5JkUM8ErU817RzX1M7CpRgq', bsc: '0xc8E8CEc49e463D9eb650EC4f6109118DA5e49fA7' },
-    BNB:  { bsc:       '0xc8E8CEc49e463D9eb650EC4f6109118DA5e49fA7' },
-    SOL:  { solana:    '5P6ZG82A6f24NnPnB9UQFa6T1YgGNFgdV1nrf85KGE5' },
-    XRP:  { xrp:       'rK1zAEL5UZAAA5b1n1pUhf5zA27J2R5sfT' },
-    LTC:  { litecoin:  'LZid81v3B9G2KmzZQABGuwrBegSnCCjvgv' },
-    ADA:  { cardano:   'addr1qy2l4csyqrfykq0w7v0n227fu2c5z0kg23eqjfztd5w6hqq4lt3qgqxjfvq7auclx54unc43gylvs4rjpyjykmga4wqqnsutz5' },
-    DOGE: { dogecoin:  'DLZkxnacqCDFXoWFdwB4eYksntxXXF3moQ' },
-  };
-  const COMPANY_MEMOS = { XRP_xrp: 'NOT REQUIRED' };
+  const NETWORKS = {BTC:['bitcoin'],ETH:['ethereum'],USDT:['ethereum','tron','bsc'],USDC:['ethereum'],BNB:['bsc'],SOL:['solana'],XRP:['xrp'],ADA:['cardano'],DOGE:['dogecoin'],LTC:['litecoin'],MATIC:['polygon'],AVAX:['avalanche']};
   const MIN_DEPOSITS  = { BTC:0.0001, ETH:0.001, USDT:5, BNB:0.01, SOL:0.01, XRP:1, LTC:0.01, ADA:1, DOGE:1 };
   const CONFIRMATIONS = { BTC:2, ETH:12, USDT:12, BNB:12, SOL:1, XRP:1, LTC:6, ADA:15, DOGE:6 };
 
   let currentDepositSym = 'BTC';
   let currentDepositNet = 'bitcoin';
 
-  function updateDepositAddr(sym) {
+  async function updateDepositAddr(sym) {
     currentDepositSym = sym;
-    const nets = COMPANY_WALLETS[sym] ? Object.keys(COMPANY_WALLETS[sym]) : [];
+    const nets = NETWORKS[sym] || [];
     currentDepositNet = nets[0] || '';
     const depAmtSym = document.getElementById('dep-amount-sym');
     if (depAmtSym) depAmtSym.textContent = sym;
     document.getElementById('network-pills').innerHTML = nets.map((n, i) =>
       `<span class="network-pill ${i===0?'active':''}" onclick="selectNet(this,'${sym}','${n}')">${n.charAt(0).toUpperCase()+n.slice(1)}</span>`
     ).join('');
-    renderDepositAddress(sym, nets[0] || '');
+    await renderDepositAddress(sym, nets[0] || '');
   }
 
   function selectNet(el, sym, net) {
@@ -465,10 +448,15 @@ function googleTranslateElementInit() {
     renderDepositAddress(sym, net);
   }
 
-  function renderDepositAddress(sym, net) {
-    const addr = COMPANY_WALLETS[sym]?.[net] || 'Not yet configured — contact support';
-    const memo = COMPANY_MEMOS[sym + '_' + net] || null;
-    document.getElementById('deposit-addr').textContent = addr;
+  async function renderDepositAddress(sym, net) {
+    document.getElementById('deposit-addr').textContent = 'Loading secure deposit address...';
+    let memo = null;
+    try {
+      const addressData = await API.get('/wallet/deposit-address',{symbol:sym,network:net});
+      document.getElementById('deposit-addr').textContent = addressData.address || 'Address unavailable';
+      memo = addressData.memo || null;
+    } catch (err) { document.getElementById('deposit-addr').textContent = 'Address unavailable — contact support'; showToast(err.error || err.message || 'Could not load deposit address.', 'error'); }
+
     document.getElementById('network-warning').innerHTML =
       `Only send <strong>${sym}</strong> on the <strong>${net}</strong> network. Wrong network = permanent loss.`;
     const depInfo = document.getElementById('dep-info');
@@ -493,15 +481,9 @@ function googleTranslateElementInit() {
     const btn = document.querySelector('[onclick="submitDepositTx()"]');
     if (btn) { btn.textContent = 'Submitting...'; btn.disabled = true; }
     try {
-      // Uncomment when backend is live:
-      // const res = await fetch('/api/wallet/deposit/submit', {
-      //   method: 'POST',
-      //   headers: { 'Content-Type':'application/json', 'Authorization':'Bearer '+localStorage.getItem('broker_token') },
-      //   body: JSON.stringify({ symbol: currentDepositSym, network: currentDepositNet, txHash, amount: parseFloat(amount) }),
-      // });
-      // const data = await res.json();
-      // if (!res.ok) throw new Error(data.error);
-      showToast('Deposit confirmed. Your balance has been updated.', 'success', 4000);
+      const data = await API.post('/wallet/deposit/submit', { symbol: currentDepositSym, network: currentDepositNet, txHash, amount: parseFloat(amount) });
+      showToast(data.message || 'Deposit request submitted for admin review.', 'success', 5000);
+      await loadWalletData();
       document.getElementById('dep-txhash').value = '';
       document.getElementById('dep-amount-sent').value = '';
     } catch (err) {
@@ -511,10 +493,20 @@ function googleTranslateElementInit() {
     }
   }
 
-  function exportHistory() { showToast('CSV export downloading...', 'info'); }
+  async function exportHistory() {
+    try { const data=await API.get('/wallet/transactions',{limit:100}); const records=data.transactions||[]; const columns=['id','type','symbol','network','amount','fee','status','tx_hash','created_at']; const csv=[columns.join(','),...records.map(r=>columns.map(k=>'"'+String(r[k]??'').replaceAll('"','""')+'"').join(','))].join('\n'); const blob=new Blob([csv],{type:'text/csv;charset=utf-8;'}); const url=URL.createObjectURL(blob); const a=document.createElement('a');a.href=url;a.download='arbicap-transaction-history.csv';a.click();URL.revokeObjectURL(url); }
+    catch(err){showToast(err.error||err.message||'Could not export transaction history.','error');}
+  }
+  function renderWithdrawalAddresses(addresses){const el=document.getElementById('addr-book');if(!el)return;el.innerHTML=addresses.length?addresses.map(a=>`<div style="display:flex;justify-content:space-between;gap:10px;padding:9px 12px;border-bottom:1px solid var(--border);"><div><strong>${String(a.label||'Wallet').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}</strong><div class="caption">${a.symbol} · ${a.network} · ${String(a.address).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}</div></div><button class="btn btn-ghost btn-sm text-red" onclick="removeWithdrawalAddress('${a.id}')">Remove</button></div>`).join(''):'No saved addresses yet. Add a withdrawal address to quicken future transactions.';}
+  function updateSavedAddressNetworks(sym){const networks=WITHDRAW_NETWORKS[sym]||[];document.getElementById('addr-network').innerHTML=networks.map(n=>`<option value="${n}">${n}</option>`).join('');}
+  async function saveWithdrawalAddress(){const payload={label:document.getElementById('addr-label').value.trim(),symbol:document.getElementById('addr-symbol').value,network:document.getElementById('addr-network').value,address:document.getElementById('addr-value').value.trim(),twoFACode:document.getElementById('addr-2fa').value.trim()};if(!payload.address)return showToast('Enter a destination address.','error');const btn=document.getElementById('save-address-btn');btn.disabled=true;try{await API.post('/wallet/withdrawal-addresses',payload);showToast('Withdrawal address saved.','success');closeModal('add-addr-modal');document.getElementById('addr-value').value='';document.getElementById('addr-2fa').value='';await loadWalletData();}catch(err){showToast(err.error||err.message||'Could not save address.','error');}finally{btn.disabled=false;}}
+  async function removeWithdrawalAddress(id){if(!confirm('Remove this saved withdrawal address?'))return;try{await API.delete(`/wallet/withdrawal-addresses/${encodeURIComponent(id)}`);showToast('Address removed.','success');await loadWalletData();}catch(err){showToast(err.error||err.message||'Could not remove address.','error');}}
 
   // Initialise
   updateDepositAddr('BTC');
+  updateWithdrawAsset('BTC');
+  updateSavedAddressNetworks('BTC');
+  loadWalletData();
   if (window.location.hash === '#withdraw') setAction('withdraw');
   
 </script>

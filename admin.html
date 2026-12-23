@@ -122,7 +122,7 @@ function googleTranslateElementInit() {
 
       <div class="admin-nav-label">Finance</div>
       <div class="admin-nav-item" onclick="showAdmin('deposits',this)"><span class="icon"><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="10" y1="3" x2="10" y2="13"/><polyline points="6,9 10,13 14,9"/><rect x="3" y="15" width="14" height="2" rx="1"/></svg></span> Deposit Approvals <span class="admin-nav-badge" id="nav-dep-badge">0</span></div>
-      <div class="admin-nav-item" onclick="showAdmin('withdrawals',this)"><span class="icon"><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="10" y1="13" x2="10" y2="3"/><polyline points="6,7 10,3 14,7"/><rect x="3" y="15" width="14" height="2" rx="1"/></svg></span> Withdrawals <span class="admin-nav-badge" style="background:var(--text-muted);">OFF</span></div>
+      <div class="admin-nav-item" onclick="showAdmin('withdrawals',this)"><span class="icon"><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="10" y1="13" x2="10" y2="3"/><polyline points="6,7 10,3 14,7"/><rect x="3" y="15" width="14" height="2" rx="1"/></svg></span> Withdrawals <span class="admin-nav-badge" id="nav-withdraw-badge">0</span></div>
       <div class="admin-nav-item" onclick="showAdmin('fees',this)"><span class="icon"><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7.5"/><line x1="10" y1="6" x2="10" y2="14"/><line x1="7.5" y1="8" x2="12.5" y2="8"/><line x1="7.5" y1="12" x2="12.5" y2="12"/></svg></span> Fees & Revenue</div>
       <div class="admin-nav-item" onclick="showAdmin('wallets',this)"><span class="icon"><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="16" height="12" rx="1.5"/><path d="M2 8h16"/><circle cx="14.5" cy="13" r="1.5" fill="currentColor" stroke="none"/></svg></span> Company Wallets</div>
 
@@ -152,7 +152,7 @@ function googleTranslateElementInit() {
         <div class="page-header flex justify-between items-center">
           <div><div class="page-title">Dashboard</div><div class="page-subtitle">Platform overview · Last updated: <span id="admin-time"></span></div></div>
           <div class="flex gap-8">
-            <button class="btn btn-secondary btn-sm" onclick="showToast('Refreshing data...','info')">↻ Refresh</button>
+            <button class="btn btn-secondary btn-sm" onclick="loadAdminStats();loadAdminUsers();loadPendingDeposits();loadPendingWithdrawals()">↻ Refresh</button>
             <button class="btn btn-primary btn-sm" onclick="showToast('Generating report...','info')"> Export Report</button>
           </div>
         </div>
@@ -161,23 +161,23 @@ function googleTranslateElementInit() {
         <div class="admin-stats">
           <div class="admin-stat">
             <div class="admin-stat-label">Total Users</div>
-            <div class="admin-stat-value">524,180</div>
-            <div class="admin-stat-sub text-green">+ +1,240 this week</div>
+            <div class="admin-stat-value" id="stat-total-users">—</div>
+            <div class="admin-stat-sub">Registered accounts</div>
           </div>
           <div class="admin-stat">
             <div class="admin-stat-label">24h Trading Volume</div>
-            <div class="admin-stat-value">$2.41B</div>
-            <div class="admin-stat-sub text-green">+ +18.4% vs yesterday</div>
+            <div class="admin-stat-value" id="stat-volume">—</div>
+            <div class="admin-stat-sub">Recorded in the last 24 hours</div>
           </div>
           <div class="admin-stat">
             <div class="admin-stat-label">24h Revenue (Fees)</div>
-            <div class="admin-stat-value">$241K</div>
-            <div class="admin-stat-sub text-green">+ +$28K vs yesterday</div>
+            <div class="admin-stat-value" id="stat-fees">—</div>
+            <div class="admin-stat-sub">Recorded fees in the last 24 hours</div>
           </div>
           <div class="admin-stat">
             <div class="admin-stat-label">Pending Actions</div>
-            <div class="admin-stat-value text-red">24</div>
-            <div class="admin-stat-sub text-red">7 withdrawals · 14 KYC · 3 disputes</div>
+            <div class="admin-stat-value text-red" id="stat-pending">—</div>
+            <div class="admin-stat-sub">Pending reviews and disputes</div>
           </div>
         </div>
 
@@ -208,13 +208,13 @@ function googleTranslateElementInit() {
           <div class="card" style="cursor:pointer;" onclick="showAdmin('kyc',document.querySelector('[onclick*=kyc]'))">
             <div style="font-size:1.5rem;margin-bottom:8px;"></div>
             <div style="font-size:0.9rem;font-weight:700;">KYC Submissions</div>
-            <div class="stat-value text-yellow mt-8">14</div>
+            <div class="stat-value text-yellow mt-8" id="dash-kyc-count">—</div>
             <div class="caption mt-4">Awaiting verification</div>
           </div>
           <div class="card" style="cursor:pointer;" onclick="showAdmin('p2p',document.querySelector('[onclick*=p2p]'))">
             <div style="margin-bottom:12px;"><svg width="24" height="24" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="10" y1="3" x2="10" y2="17"/><line x1="4" y1="5" x2="16" y2="5"/><path d="M4 5L2 9c0 2 2 2 2 2s2 0 2-2L4 5z"/><path d="M16 5L14 9c0 2 2 2 2 2s2 0 2-2L16 5z"/></svg></div>
             <div style="font-size:0.9rem;font-weight:700;">Open Disputes</div>
-            <div class="stat-value text-red mt-8">3</div>
+            <div class="stat-value text-red mt-8" id="dash-dispute-count">—</div>
             <div class="caption mt-4">P2P trade disputes</div>
           </div>
         </div>
@@ -236,7 +236,7 @@ function googleTranslateElementInit() {
         <div class="page-header"><div class="page-title">User Management</div></div>
         <div class="admin-table-card">
           <div class="admin-table-header">
-            <span class="card-title">All Users (524,180)</span>
+            <span class="card-title">All Users (<span id="users-total">—</span>)</span>
             <div class="admin-filters">
               <input type="text" placeholder=" Search name / email / UID..." style="width:240px;" />
               <select><option>All KYC</option><option>Verified</option><option>Pending</option><option>Unverified</option></select>
@@ -252,7 +252,7 @@ function googleTranslateElementInit() {
             </table>
           </div>
           <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-top:1px solid var(--border);">
-            <span class="caption">Showing 1–20 of 524,180 users</span>
+            <span class="caption" id="users-count-caption">Showing latest 100 users</span>
             <div class="flex gap-8"><button class="btn btn-secondary btn-sm">← Prev</button><button class="btn btn-primary btn-sm">1</button><button class="btn btn-secondary btn-sm">2</button><button class="btn btn-secondary btn-sm">Next →</button></div>
           </div>
         </div>
@@ -362,23 +362,18 @@ function googleTranslateElementInit() {
 
       <!-- ── WITHDRAWALS ─────────────────────── -->
       <div class="admin-section" id="admin-withdrawals">
-        <div class="page-header"><div class="page-title">Withdrawal Management</div><div class="page-subtitle">Withdrawals are currently disabled platform-wide</div></div>
-
-        <div class="alert alert-warning mb-20">
-           <strong>Withdrawals are currently disabled.</strong> To enable them, set <code style="background:var(--bg-elevated);padding:2px 6px;border-radius:4px;">WITHDRAWALS_LIVE=true</code> in your backend <code>.env</code> file and restart the server.
-          <br/><br/>
-          When enabled, withdrawal requests will appear here for manual review before processing.
-        </div>
+        <div class="page-header"><div class="page-title">Withdrawal Management</div><div class="page-subtitle">Review requests, send payouts manually, then mark them as paid.</div></div>
+        <div class="alert alert-info mb-20">Withdrawals are requests only. Funds remain reserved until an administrator marks the external/manual payout as paid or rejects the request.</div>
 
         <div class="card mb-20">
           <div class="card-title mb-12">Withdrawal System Status</div>
           <div style="display:flex;align-items:center;gap:16px;padding:16px;background:var(--bg-elevated);border-radius:var(--radius-lg);">
-            <div style="width:12px;height:12px;border-radius:50%;background:var(--red);box-shadow:0 0 8px var(--red);flex-shrink:0;"></div>
+            <div style="width:12px;height:12px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green);flex-shrink:0;"></div>
             <div>
-              <div style="font-weight:600;">Withdrawals: OFFLINE</div>
-              <div class="caption">Set WITHDRAWALS_LIVE=true in .env to enable. Restart backend after changing.</div>
+              <div style="font-weight:600;">Manual payout review enabled</div>
+              <div class="caption">An administrator must send the funds externally and then mark the request as paid.</div>
             </div>
-            <button class="btn btn-secondary btn-sm" style="margin-left:auto;" onclick="showToast('Set WITHDRAWALS_LIVE=true in your backend .env file and restart the server','info',5000)">How to Enable →</button>
+            <button class="btn btn-secondary btn-sm" style="margin-left:auto;" onclick="loadPendingWithdrawals()">Refresh requests →</button>
           </div>
         </div>
 
@@ -393,7 +388,7 @@ function googleTranslateElementInit() {
             <table>
               <thead><tr><th>ID</th><th>User</th><th>Asset</th><th>Amount</th><th>To Address</th><th>Requested</th><th>Status</th><th>Actions</th></tr></thead>
               <tbody id="withdrawals-tbody">
-                <tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:32px;">No pending withdrawals — withdrawals are currently disabled</td></tr>
+                <tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:32px;">No pending withdrawal requests</td></tr>
               </tbody>
             </table>
           </div>
@@ -505,7 +500,25 @@ function googleTranslateElementInit() {
   }
 
   // ── Backend data — will be fetched via API when connected ────
-  const USERS = [];
+  let USERS = [];
+  async function loadAdminUsers() {
+    const tbody=document.getElementById('users-tbody'); if(tbody) tbody.innerHTML='<tr><td colspan=10 style="text-align:center;padding:24px;">Loading users…</td></tr>';
+    try { const data=await API.get('/admin/users',{limit:100,offset:0}); USERS=data.users||[]; renderAdminUsers(); }
+    catch(err) { if(tbody) tbody.innerHTML=`<tr><td colspan=10 style="text-align:center;padding:24px;">${err.error||err.message||'Unable to load users'}</td></tr>`; }
+  }
+  function renderAdminUsers() {
+    const tbody=document.getElementById('users-tbody'); if(!tbody) return;
+    tbody.innerHTML=USERS.length?USERS.map(u=>{const wallets=u.wallets||[];const usdt=wallets.find(w=>w.symbol==='USDT');const bal=usdt?Number(usdt.total_balance).toFixed(2):'0.00';const name=`${u.first_name||''} ${u.last_name||''}`.trim()||'—';return `<tr><td class="mono caption">${u.id}</td><td>${name}</td><td>${u.email}</td><td>${u.country||'—'}</td><td>${u.kyc_status||'pending'}</td><td class="mono">${bal}</td><td>${new Date(u.created_at).toLocaleDateString()}</td><td>—</td><td>${u.status}</td><td><button class="btn btn-secondary btn-sm" onclick="viewUser('${u.id}','Account')">View</button> <button class="btn btn-primary btn-sm" onclick="adjustUserBalance('${u.id}','credit')">Credit</button> <button class="btn btn-ghost btn-sm" onclick="adjustUserBalance('${u.id}','debit')">Debit</button></td></tr>`}).join(''):'<tr><td colspan=10 style="text-align:center;padding:24px;">No registered users found.</td></tr>';
+    const recent=document.getElementById('recent-users'); if(recent) recent.innerHTML=USERS.slice(0,5).map(u=>`<tr><td class="mono caption">${u.id}</td><td>${u.first_name||''} ${u.last_name||''}</td><td>${u.email}</td><td>${u.country||'—'}</td><td>${u.kyc_status||'pending'}</td><td>${new Date(u.created_at).toLocaleDateString()}</td><td>—</td><td>${u.status}</td><td><button class="btn btn-secondary btn-sm" onclick="viewUser('${u.id}','Account')">View</button></td></tr>`).join('')||'<tr><td colspan=9>No users yet.</td></tr>';
+  }
+  async function adjustUserBalance(userId,type) {
+    const symbol=(prompt('Asset symbol (e.g. USDT):','USDT')||'').trim().toUpperCase(); if(!symbol) return;
+    const amount=prompt(`Amount to ${type}:`,''); if(amount===null) return;
+    const note=prompt('Reason / transaction note:','Manual account adjustment')||'';
+    if(!confirm(`Confirm ${type} of ${amount} ${symbol} for this user?`)) return;
+    try { const result=await API.post(`/admin/users/${encodeURIComponent(userId)}/balance-adjust`,{symbol,amount:Number(amount),type,note}); showToast(result.message||'Balance updated.','success'); await loadAdminUsers(); }
+    catch(err) { showToast(err.error||err.message||'Balance adjustment failed.','error'); }
+  }
 
   function riskMeter(level) {
     return `<div class="risk-meter">${[1,2,3].map(i => `<div class="risk-block ${i<=level?'filled-'+(level===1?'low':level===2?'med':'high'):''}"></div>`).join('')}</div>`;
@@ -514,39 +527,9 @@ function googleTranslateElementInit() {
   function kycBadge(k) { return `<span class="badge ${k==='Verified'?'badge-green':k==='Pending'?'badge-yellow':'badge-red'}">${k}</span>`; }
   function statusBadge(s) { return `<span class="badge ${s==='Active'?'badge-green':s==='Suspended'?'badge-yellow':'badge-red'}">${s}</span>`; }
 
-  document.getElementById('recent-users').innerHTML = USERS.length
-    ? USERS.map(u => `
-    <tr>
-      <td class="mono caption">${u.uid}</td>
-      <td style="font-weight:600;font-size:0.85rem;">${u.name}</td>
-      <td class="caption">${u.email}</td>
-      <td class="caption">${u.country}</td>
-      <td>${kycBadge(u.kyc)}</td>
-      <td class="mono" style="font-size:0.82rem;">${u.joined}</td>
-      <td class="mono text-secondary" style="font-size:0.82rem;">${u.balance}</td>
-      <td>${statusBadge(u.status)}</td>
-      <td><button class="btn btn-secondary btn-sm" onclick="viewUser('${u.uid}','${u.name}')">View</button></td>
-    </tr>`).join('')
-    : `<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:32px;">No users loaded — integrate /api/users endpoint</td></tr>`;
-
-  document.getElementById('users-tbody').innerHTML = USERS.length
-    ? USERS.map(u => `
-    <tr>
-      <td class="mono caption">${u.uid}</td>
-      <td style="font-weight:600;font-size:0.85rem;">${u.name}</td>
-      <td class="caption">${u.email}</td>
-      <td class="caption">${u.country}</td>
-      <td>${kycBadge(u.kyc)}</td>
-      <td class="mono text-secondary" style="font-size:0.82rem;">${u.balance}</td>
-      <td class="caption">${u.joined}</td>
-      <td>${riskMeter(u.risk)}</td>
-      <td>${statusBadge(u.status)}</td>
-      <td><div class="flex gap-4">
-        <button class="btn btn-secondary btn-sm" onclick="viewUser('${u.uid}','${u.name}')">View</button>
-        <button class="btn btn-ghost btn-sm text-red" onclick="showToast('User suspended','success')">Suspend</button>
-      </div></td>
-    </tr>`).join('')
-    : `<tr><td colspan="10" style="text-align:center;color:var(--text-muted);padding:32px;">No users loaded — integrate /api/users endpoint</td></tr>`;
+  document.getElementById('recent-users').innerHTML = '<tr><td colspan=9 style="text-align:center;padding:20px;">Loading registered users…</td></tr>';
+  loadAdminUsers();
+  loadAdminStats();
 
   // KYC Queue — will be fetched via /api/kyc/queue
   const KYC_QUEUE = [];
@@ -612,28 +595,24 @@ function googleTranslateElementInit() {
     : `<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:32px;">No disputes — integrate /api/p2p/disputes endpoint</td></tr>`;
 
   // User detail modal
-  function viewUser(uid, name) {
-    document.getElementById('user-modal-title').textContent = `${name} · ${uid}`;
-    document.getElementById('user-modal-body').innerHTML = `
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:16px;">
-        <div class="stat-card"><div class="stat-label">Portfolio Value</div><div class="stat-value">$8,420</div></div>
-        <div class="stat-card"><div class="stat-label">Total Traded</div><div class="stat-value">$42,100</div></div>
-      </div>
-      <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:16px;">
-        <div class="order-field"><span class="order-field-label">Email</span><span>john@example.com</span></div>
-        <div class="order-field"><span class="order-field-label">KYC Level</span><span class="badge badge-green">Verified — Level 2</span></div>
-        <div class="order-field"><span class="order-field-label">Country</span><span>Nigeria</span></div>
-        <div class="order-field"><span class="order-field-label">2FA</span><span class="badge badge-green">Enabled</span></div>
-        <div class="order-field"><span class="order-field-label">Registered</span><span>Jul 1, 2025</span></div>
-        <div class="order-field"><span class="order-field-label">Last Login</span><span>Jul 29, 2025 · 14:32</span></div>
-      </div>
-      <div style="display:flex;gap:10px;flex-wrap:wrap;">
-        <button class="btn btn-secondary btn-sm" onclick="showToast('Viewing full user profile','info')">View Full Profile</button>
-        <button class="btn btn-yellow btn-sm" style="background:var(--yellow);color:#000;" onclick="showToast('User suspended','success');closeModal('user-modal')">Suspend</button>
-        <button class="btn btn-red btn-sm" onclick="showToast('User banned','success');closeModal('user-modal')">Ban User</button>
-        <button class="btn btn-secondary btn-sm" onclick="showToast('Reset email sent','success')">Force Password Reset</button>
-      </div>`;
-    openModal('user-modal');
+  async function viewUser(uid, name) {
+    document.getElementById('user-modal-title').textContent = name || 'User account';
+    document.getElementById('user-modal-body').innerHTML = '<p>Loading account and wallet information…</p>';
+    document.getElementById('user-modal').classList.add('active');
+    try {
+      const d=await API.get(`/admin/users/${encodeURIComponent(uid)}`);
+      const wallets=d.wallets||[], txs=d.transactions||[];
+      document.getElementById('user-modal-body').innerHTML = `<div style="margin-bottom:14px;"><strong>${d.user.email}</strong><div class="caption">Account ID: ${d.user.id}</div></div><h3>Personal wallets</h3>${wallets.length?wallets.map(w=>`<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border);"><strong>${w.symbol}</strong><span class="mono">Total ${Number(w.total_balance).toFixed(8)} · Available ${Number(w.available_balance).toFixed(8)} · Locked ${Number(w.locked_balance).toFixed(8)}</span></div>`).join(''):'No wallets provisioned.'}<h3 style="margin-top:18px;">Recent transactions</h3>${txs.length?txs.map(t=>`<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--border);font-size:.82rem;"><span>${t.type} · ${t.symbol} · ${t.status}</span><span class="mono">${t.amount}</span></div>`).join(''):'No transactions yet.'}`;
+    } catch(err) { document.getElementById('user-modal-body').textContent=err.error||err.message||'Could not load user.'; }
+  }
+
+  async function loadAdminStats(){
+    try{const d=await API.get('/admin/stats');
+      const set=(id,value)=>{const el=document.getElementById(id);if(el)el.textContent=value;};
+      set('stat-total-users',Number(d.totalUsers||0).toLocaleString());set('stat-volume','$'+Number(d.volume24h||0).toLocaleString(undefined,{maximumFractionDigits:2}));set('stat-fees','$'+Number(d.fees24h||0).toLocaleString(undefined,{maximumFractionDigits:2}));set('stat-pending',Number(d.pendingActions||0).toLocaleString());
+      set('dash-dep-count',d.pendingDeposits||0);set('dash-kyc-count',d.pendingKyc||0);set('dash-dispute-count',d.openDisputes||0);
+      set('nav-dep-badge',d.pendingDeposits||0);set('nav-withdraw-badge',d.pendingWithdrawals||0);set('users-total',Number(d.totalUsers||0).toLocaleString());
+    }catch(err){showToast(err.error||err.message||'Could not load platform statistics.','error');}
   }
 
   // Admin chart
@@ -641,13 +620,9 @@ function googleTranslateElementInit() {
   if (canvas) {
     canvas.width = 260; canvas.height = 140;
     const ctx = canvas.getContext('2d');
-    const data = [320000,345000,380000,410000,440000,468000,490000,510000,524180];
     const w = canvas.width, h = canvas.height;
-    const min = Math.min(...data)*0.98, max = Math.max(...data)*1.01;
-    const sx = w/(data.length-1), sy = h/(max-min);
-    ctx.beginPath();
-    data.forEach((v,i)=>{ const x=i*sx, y=h-(v-min)*sy; i===0?ctx.moveTo(x,y):ctx.lineTo(x,y); });
-    ctx.strokeStyle='#2D6AFF'; ctx.lineWidth=2; ctx.stroke();
+    ctx.clearRect(0,0,w,h); ctx.fillStyle='#8b93a7'; ctx.font='12px sans-serif'; ctx.textAlign='center';
+    ctx.fillText('Chart data will appear as trades are recorded',w/2,h/2);
   }
 
   // Live clock
@@ -720,6 +695,14 @@ function googleTranslateElementInit() {
     const exp = EXPLORERS[coin];
     return exp ? exp.base + txHash : '#';
   }
+
+  async function loadPendingWithdrawals(){
+    const tbody=document.getElementById('withdrawals-tbody'); if(!tbody)return;
+    try{const data=await API.get('/admin/pending-withdrawals');const rows=data.withdrawals||[];tbody.innerHTML=rows.length?rows.map(t=>`<tr><td class="mono">${t.id}</td><td>${t.first_name||''} ${t.email||''}</td><td>${t.symbol} · ${t.network||''}</td><td class="mono">${t.amount}</td><td class="mono">${t.to_address||'—'}</td><td>${new Date(t.created_at).toLocaleString()}</td><td><span class="badge badge-yellow">Pending review</span></td><td><button class="btn btn-primary btn-sm" onclick="markWithdrawalPaid('${t.id}')">Mark paid</button> <button class="btn btn-secondary btn-sm" onclick="rejectWithdrawal('${t.id}')">Reject</button></td></tr>`).join(''):'<tr><td colspan=8 style="text-align:center;padding:24px;">No pending withdrawal requests.</td></tr>';}
+    catch(err){tbody.innerHTML=`<tr><td colspan=8 style="text-align:center;padding:24px;">${err.error||err.message||'Could not load withdrawals.'}</td></tr>`;}
+  }
+  async function markWithdrawalPaid(id){const note=prompt('Payout reference / note (e.g. bank transfer reference):','Paid manually by admin')||'';if(!confirm('Confirm that you have already sent the funds to the user?'))return;try{const r=await API.post(`/admin/withdrawals/${id}/mark-paid`,{note});showToast(r.message||'Withdrawal marked paid.','success');loadPendingWithdrawals();loadAdminUsers();}catch(e){showToast(e.error||e.message||'Could not complete withdrawal.','error');}}
+  async function rejectWithdrawal(id){const reason=prompt('Reason for rejecting this withdrawal:','Rejected by admin');if(reason===null)return;try{const r=await API.post(`/admin/withdrawals/${id}/reject`,{reason});showToast(r.message||'Withdrawal rejected.','success');loadPendingWithdrawals();loadAdminUsers();}catch(e){showToast(e.error||e.message||'Could not reject withdrawal.','error');}}
 
   // ── PENDING DEPOSITS ─────────────────────────────────────
   // Will be fetched from: GET /api/admin/pending-deposits
@@ -848,23 +831,12 @@ function googleTranslateElementInit() {
     }).catch(err => showToast('Rejection failed: ' + err.message, 'error'));
   }
 
-  function loadDepositHistory() {
+  async function loadDepositHistory() {
     const status = document.getElementById('dep-hist-status').value;
     const asset  = document.getElementById('dep-hist-asset').value;
-
-    // ── BACKEND CALL (uncomment when live) ────────
-    // const params = new URLSearchParams({ type: 'deposit' });
-    // if (status) params.set('status', status);
-    // if (asset)  params.set('symbol', asset);
-    // fetch('/api/admin/transactions?' + params, { headers: { 'Authorization': 'Bearer ' + localStorage.getItem('broker_token') } })
-    //   .then(r => r.json()).then(data => renderDepHistory(data.transactions))
-    //   .catch(err => showToast('Failed to load history', 'error'));
-    // ──────────────────────────────────────────────
-
-    // Mock history
-    renderDepHistory([
-      { id:'DEP-000', email:'early.user@example.com', firstName:'Early', lastName:'User', symbol:'ETH', amount:1.5, txHash:'0xabcd...1234', status:'completed', created_at:'2025-07-28 09:00', reviewed_by:'Admin' },
-    ]);
+    const params={type:'deposit',limit:100}; if(status) params.status=status; if(asset) params.symbol=asset;
+    try { const data=await API.get('/admin/transactions',params); renderDepHistory((data.transactions||[]).map(t=>({...t,firstName:t.first_name,lastName:t.last_name,txHash:t.tx_hash,reviewed_by:t.reviewed_by||'—'}))); }
+    catch(err) { showToast(err.error||err.message||'Failed to load deposit history.','error'); }
   }
 
   function renderDepHistory(txs) {
@@ -882,7 +854,7 @@ function googleTranslateElementInit() {
   }
 
   // Load real pending deposits from the backend on page load.
-  setTimeout(() => { loadPendingDeposits(); }, 100);
+  setTimeout(() => { loadPendingDeposits(); loadPendingWithdrawals(); loadAdminUsers(); loadAdminStats(); }, 100);
 
   function toggleAdminSidebar() {
     const sidebar = document.querySelector('.admin-sidebar');

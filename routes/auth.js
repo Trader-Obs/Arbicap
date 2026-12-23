@@ -114,10 +114,11 @@ router.post('/register', async (req, res, next) => {
 
     const user = result.rows[0];
 
-    // Create USDT wallet by default
+    // Provision the user's personal zero-balance wallets at account creation.
     await query(
-      'INSERT INTO wallets (user_id, symbol, total_balance, locked_balance) VALUES ($1,$2,0,0) ON CONFLICT DO NOTHING',
-      [user.id, 'USDT']
+      `INSERT INTO wallets (user_id,symbol,total_balance,locked_balance)
+       SELECT $1, asset, 0, 0 FROM unnest(ARRAY['USDT','BTC','ETH','BNB','SOL','XRP','LTC','ADA','DOGE','USDC']) AS asset
+       ON CONFLICT (user_id,symbol) DO NOTHING`, [user.id]
     );
 
     // Send verification email

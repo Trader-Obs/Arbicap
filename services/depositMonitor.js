@@ -1,19 +1,18 @@
 /**
- * Deposit Monitor — Company Wallet / Auto-Credit Model
+ * Deposit Monitor — Company Wallet / Manual Approval Model
  *
  * Flow:
  *   1. User deposits to the company wallet address
  *   2. User submits their tx hash + amount via the platform
- *   3. Balance is credited to their dashboard IMMEDIATELY
- *   4. A record appears in admin for your financial team's reference
- *   5. Your team invests the actual funds — user balances are internal ledger entries
+ *   3. The request stays pending while an administrator verifies the transaction
+ *   4. Approval credits the user wallet; rejection leaves the balance unchanged
  *
  * Rules:
  *   - No deposit minimum
  *   - No KYC required to deposit
  *   - No daily deposit limit
- *   - Auto-credited on submission (no admin approval needed for deposits)
- *   - Withdrawals require KYC and admin approval (on hold until launch)
+ *   - Deposit submissions require manual admin verification and approval
+ *   - Withdrawals require KYC and manual admin payout
  */
 'use strict';
 const cron   = require('node-cron');
@@ -34,18 +33,16 @@ function startDepositMonitor() {
     } catch (err) { logger.error('Cleanup error:', err.message); }
   });
 
-  // Process withdrawal queue every 5 minutes (disabled until WITHDRAWALS_LIVE=true)
+  // Legacy automated payout queue; manual payouts use the admin mark-paid action.
   cron.schedule('*/5 * * * *', async () => {
     try { await processWithdrawalQueue(); }
     catch (err) { logger.error('Withdrawal queue error:', err.message); }
   });
 
-  logger.info('Deposit monitor started (auto-credit mode — no approval required)');
+  logger.info('Deposit monitor started (manual deposit review mode)');
 }
 
-// ── AUTO-CREDIT DEPOSIT ───────────────────────
-// Called immediately when user submits their tx hash.
-// No minimum, no KYC, no approval needed.
+// ── SUBMIT DEPOSIT FOR ADMIN REVIEW ────────────
 async function submitDeposit({ userId, symbol, network, txHash, amount }) {
   if (!txHash || !txHash.trim()) throw new Error('Transaction hash is required.');
   if (!amount || parseFloat(amount) <= 0) throw new Error('Amount must be greater than zero.');

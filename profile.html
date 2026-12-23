@@ -176,15 +176,15 @@ function googleTranslateElementInit() {
             </div>
             <div class="divider"></div>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px;">
-              <div class="form-group"><label class="form-label">First Name</label><input type="text" class="form-input w-full" placeholder="First Name" /></div>
-              <div class="form-group"><label class="form-label">Last Name</label><input type="text" class="form-input w-full" placeholder="Last Name" /></div>
-              <div class="form-group"><label class="form-label">Email Address</label><input type="email" class="form-input w-full" placeholder="you@email.com" readonly style="opacity:0.6" readonly style="cursor:default;opacity:0.7;" /></div>
-              <div class="form-group"><label class="form-label">Phone Number</label><input type="tel" class="form-input w-full" placeholder="Phone number" /></div>
+              <div class="form-group"><label class="form-label">First Name</label><input id="profile-first-name" type="text" class="form-input w-full" placeholder="First Name" /></div>
+              <div class="form-group"><label class="form-label">Last Name</label><input id="profile-last-name" type="text" class="form-input w-full" placeholder="Last Name" /></div>
+              <div class="form-group"><label class="form-label">Email Address</label><input id="profile-email-input" type="email" class="form-input w-full" placeholder="you@email.com" readonly style="cursor:default;opacity:0.7;" /></div>
+              <div class="form-group"><label class="form-label">Phone Number</label><input id="profile-phone" type="tel" class="form-input w-full" placeholder="Phone number" /></div>
               <div class="form-group"><label class="form-label">Country</label><select class="form-select w-full" id="profile-country"><option value="">Select your country...</option></select></div>
-              <div class="form-group"><label class="form-label">Preferred Language</label><select class="form-select w-full"><option>English</option><option>French</option><option>Spanish</option><option>Arabic</option></select></div>
+              <div class="form-group"><label class="form-label">Preferred Language</label><select id="profile-language" class="form-select w-full"><option>English</option><option>French</option><option>Spanish</option><option>Arabic</option></select></div>
             </div>
-            <div class="form-group mt-16"><label class="form-label">Anti-Phishing Code</label><input type="text" class="form-input" style="max-width:280px;" placeholder="Set a code shown in all emails" /></div>
-            <button class="btn btn-primary mt-20" onclick="showToast('Profile updated successfully','success')">Save Changes</button>
+            <div class="form-group mt-16"><label class="form-label">Anti-Phishing Code</label><input id="profile-antiphish" type="text" class="form-input" style="max-width:280px;" placeholder="Set a code shown in all emails" /></div>
+            <button id="save-profile-btn" class="btn btn-primary mt-20" onclick="saveProfileChanges()">Save Changes</button>
           </div>
         </div>
 
@@ -548,7 +548,7 @@ function googleTranslateElementInit() {
       const phone        = user.phone          || '';
       const country      = user.country        || '';
       const language     = user.language       || 'English';
-      const antiPhishCode= user.anti_phish_code|| '';
+      const antiPhishCode= user.antiPhishCode || user.anti_phish_code || '';
       const kycStatus    = user.kyc_status     || 'pending';
       const initial      = (firstName?.[0] || email?.[0] || 'U').toUpperCase();
 
@@ -580,11 +580,11 @@ function googleTranslateElementInit() {
       });
 
       // ── Form fields ───────────────────────────
-      const firstNameInput  = document.querySelector('[placeholder="First Name"]');
-      const lastNameInput   = document.querySelector('[placeholder="Last Name"]');
-      const emailInput      = document.querySelector('[placeholder="you@email.com"]');
-      const phoneInput      = document.querySelector('[placeholder="Phone number"]');
-      const antiPhishInput  = document.querySelector('[placeholder="Set a code shown in all emails"]');
+      const firstNameInput  = document.getElementById('profile-first-name');
+      const lastNameInput   = document.getElementById('profile-last-name');
+      const emailInput      = document.getElementById('profile-email-input');
+      const phoneInput      = document.getElementById('profile-phone');
+      const antiPhishInput  = document.getElementById('profile-antiphish');
 
       if (firstNameInput) firstNameInput.value  = firstName;
       if (lastNameInput)  lastNameInput.value   = lastName;
@@ -598,7 +598,7 @@ function googleTranslateElementInit() {
 
       // ── Language select ───────────────────────
       const selects = document.querySelectorAll('select');
-      const langSelect = selects[selects.length - 1];
+      const langSelect = document.getElementById('profile-language');
       if (langSelect && language) langSelect.value = language;
 
       // ── Referral code ─────────────────────────
@@ -625,6 +625,28 @@ function googleTranslateElementInit() {
   }
 
   // Load on page ready
+
+  async function saveProfileChanges() {
+    const btn = document.getElementById('save-profile-btn');
+    const payload = {
+      firstName: document.getElementById('profile-first-name').value.trim(),
+      lastName: document.getElementById('profile-last-name').value.trim(),
+      phone: document.getElementById('profile-phone').value.trim(),
+      country: document.getElementById('profile-country').value,
+      language: document.getElementById('profile-language').value,
+      antiPhishCode: document.getElementById('profile-antiphish').value.trim(),
+    };
+    if (!payload.firstName || !payload.lastName) return showToast('First and last name are required.', 'error');
+    btn.disabled = true; btn.textContent = 'Saving...';
+    try {
+      await API.patch('/users/me', payload);
+      await loadProfileData();
+      showToast('Profile saved successfully.', 'success');
+    } catch (err) {
+      showToast(err.error || err.message || 'Could not save profile. Please try again.', 'error');
+    } finally { btn.disabled = false; btn.textContent = 'Save Changes'; }
+  }
+
   loadProfileData();
 </script>
   <!-- Mobile bottom navigation -->

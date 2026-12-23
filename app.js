@@ -142,6 +142,14 @@ const API = {
     return res.json();
   },
 
+  patch: async (path, body) => {
+    const res = await fetch(APP.apiBase + path, {
+      method: 'PATCH', headers: API._headers(), body: JSON.stringify(body),
+    });
+    if (!res.ok) throw await res.json();
+    return res.json();
+  },
+
   delete: async (path) => {
     const res = await fetch(APP.apiBase + path, { method: 'DELETE', headers: API._headers() });
     if (!res.ok) throw await res.json();
@@ -555,7 +563,7 @@ document.addEventListener('DOMContentLoaded', () => {
 // When backend is live, these will be driven by an API response.
 // For now, set them here manually to match your .env.
 const FEATURE_FLAGS = {
-  withdrawals: false,  // set true on launch day
+  withdrawals: true,   // requests are enabled; admin must manually pay and mark completed
   p2p:         false,  // set true when P2P is ready
 };
 
@@ -567,15 +575,14 @@ function isFeatureEnabled(feature) {
 function featureComingSoon(feature, e) {
   if (e) e.preventDefault();
   const messages = {
-    withdrawals: 'Withdrawals are temporarily unavailable while we complete security upgrades. Your funds are safe.',
+    withdrawals: 'Withdrawal requests are being reviewed manually by the admin team.',
     p2p: 'P2P trading is coming soon. We are finalising the marketplace for launch.',
   };
   showToast(messages[feature] || 'This feature is coming soon.', 'info', 4000);
 }
 
 // ── DEPOSIT SUBMISSION ────────────────────────
-// Submits a deposit tx hash to the backend for auto-crediting.
-// No KYC, no minimum, no approval needed.
+// Submits a deposit tx hash for manual admin verification and approval.
 async function submitDepositToBackend({ symbol, network, txHash, amount }) {
   const token = Auth.token();
   if (!token) { window.location.href = 'login.html'; return null; }
@@ -594,13 +601,14 @@ async function submitDepositToBackend({ symbol, network, txHash, amount }) {
 }
 
 // ── WITHDRAWAL GATE ───────────────────────────
-// Call this on any withdrawal form submit to check if live.
+// Sends a withdrawal request for manual admin review.
 async function submitWithdrawalToBackend(payload) {
   if (!isFeatureEnabled('withdrawals')) {
     featureComingSoon('withdrawals');
     return null;
   }
   const token = Auth.token();
+  if (!token) { window.location.href = 'login.html'; return null; }
   const res = await fetch(`${APP.apiBase}/wallet/withdraw`, {
     method: 'POST',
     headers: {

@@ -50,6 +50,9 @@ router.post('/', requireKYC(1), async (req, res, next) => {
     if ((type === 'limit' || type === 'stop_limit') && (!price || parseFloat(price) <= 0)) {
       return res.status(400).json({ error: 'price is required for limit/stop orders.' });
     }
+    if (type === 'stop_limit' && (!stopPrice || parseFloat(stopPrice) <= 0)) {
+      return res.status(400).json({ error: 'stopPrice is required for stop-limit orders.' });
+    }
     if (!VALID_TIF.includes(timeInForce)) {
       return res.status(400).json({ error: `timeInForce must be one of: ${VALID_TIF.join(', ')}` });
     }
@@ -57,6 +60,7 @@ router.post('/', requireKYC(1), async (req, res, next) => {
     const sym  = symbol.toUpperCase();
     const s    = side.toLowerCase();
     const t    = type.toLowerCase();
+    if (t === 'market') return res.status(503).json({ error: 'Market orders are temporarily unavailable while live liquidity and execution safeguards are being validated. Please use a limit order.' });
     const qty  = parseFloat(quantity);
     const px   = price ? parseFloat(price) : null;
     const spx  = stopPrice ? parseFloat(stopPrice) : null;
