@@ -496,6 +496,74 @@ async function migrate() {
   const client = await pool.connect();
   try {
     logger.info('Running database migration...');
+
+    // Compatibility bridge for databases created by the older standalone
+    // models/migrate.js schema. That schema used orders.market_symbol and
+    // trades.market_symbol, while the current application uses `symbol`.
+    // CREATE TABLE IF NOT EXISTS does not alter existing tables, so prepare
+    // those tables before SCHEMA creates indexes against the current columns.
+    await client.query(`
+      DO $$
+      BEGIN
+        IF to_regclass('public.orders') IS NOT NULL THEN
+          ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS symbol VARCHAR(20);
+          IF EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema='public' AND table_name='orders' AND column_name='market_symbol'
+          ) THEN
+            EXECUTE 'UPDATE public.orders SET symbol = market_symbol WHERE symbol IS NULL';
+            ALTER TABLE public.orders ALTER COLUMN market_symbol DROP NOT NULL;
+          END IF;
+          ALTER TABLE public.orders
+            ADD COLUMN IF NOT EXISTS client_order_id VARCHAR(100),
+            ADD COLUMN IF NOT EXISTS stop_price NUMERIC(30,10),
+            ADD COLUMN IF NOT EXISTS remaining_qty NUMERIC(30,10),
+            ADD COLUMN IF NOT EXISTS filled_qty NUMERIC(30,10) DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS avg_fill_price NUMERIC(30,10),
+            ADD COLUMN IF NOT EXISTS cumulative_quote NUMERIC(30,10) DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS fee NUMERIC(30,10) DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS fee_asset VARCHAR(10),
+            ADD COLUMN IF NOT EXISTS time_in_force VARCHAR(10) DEFAULT 'GTC',
+            ADD COLUMN IF NOT EXISTS iceberg_qty NUMERIC(30,10),
+            ADD COLUMN IF NOT EXISTS ip_address VARCHAR(50),
+            ADD COLUMN IF NOT EXISTS source VARCHAR(20) DEFAULT 'web',
+            ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS filled_at TIMESTAMPTZ;
+          IF EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema='public' AND table_name='orders' AND column_name='filled_quantity'
+          ) THEN
+            EXECUTE 'UPDATE public.orders SET filled_qty = COALESCE(filled_qty, filled_quantity, 0)';
+          END IF;
+          UPDATE public.orders
+            SET remaining_qty = GREATEST(COALESCE(quantity, 0) - COALESCE(filled_qty, 0), 0)
+            WHERE remaining_qty IS NULL;
+        END IF;
+
+        IF to_regclass('public.trades') IS NOT NULL THEN
+          ALTER TABLE public.trades ADD COLUMN IF NOT EXISTS symbol VARCHAR(20);
+          IF EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema='public' AND table_name='trades' AND column_name='market_symbol'
+          ) THEN
+            EXECUTE 'UPDATE public.trades SET symbol = market_symbol WHERE symbol IS NULL';
+            ALTER TABLE public.trades ALTER COLUMN market_symbol DROP NOT NULL;
+          END IF;
+          ALTER TABLE public.trades
+            ADD COLUMN IF NOT EXISTS quote_quantity NUMERIC(30,10),
+            ADD COLUMN IF NOT EXISTS buyer_fee NUMERIC(30,10) DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS seller_fee NUMERIC(30,10) DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS fee_asset VARCHAR(10),
+            ADD COLUMN IF NOT EXISTS is_buyer_maker BOOLEAN DEFAULT FALSE,
+            ADD COLUMN IF NOT EXISTS buy_user_id UUID,
+            ADD COLUMN IF NOT EXISTS sell_user_id UUID;
+          UPDATE public.trades
+            SET quote_quantity = COALESCE(quote_quantity, price * quantity)
+            WHERE quote_quantity IS NULL;
+        END IF;
+      END $$;
+    `);
+
     await client.query(SCHEMA);
     await client.query('ALTER TABLE deposit_addresses DROP CONSTRAINT IF EXISTS deposit_addresses_address_key');
     await client.query(`INSERT INTO wallets (user_id,symbol,total_balance,locked_balance)
