@@ -496,6 +496,7 @@ async function migrate() {
   const client = await pool.connect();
   try {
     logger.info('Running database migration...');
+    await client.query('BEGIN');
 
     // Compatibility bridge for databases created by the older standalone
     // models/migrate.js schema. That schema used orders.market_symbol and
@@ -564,6 +565,125 @@ async function migrate() {
       END $$;
     `);
 
+    // The legacy schema used `p2p_orders` for vendor advertisements
+    // (user_id/asset/side). The current schema uses `p2p_orders` for buyer-
+    // seller transactions and stores advertisements in `p2p_ads`.
+    // Rename the legacy table before SCHEMA creates indexes on buyer_id.
+    await client.query(`
+      DO $$
+      DECLARE
+        has_buyer_id BOOLEAN;
+        has_legacy_ad_columns BOOLEAN;
+        has_p2p_ads BOOLEAN;
+      BEGIN
+        IF to_regclass('public.p2p_orders') IS NOT NULL THEN
+          SELECT EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema='public'
+              AND table_name='p2p_orders'
+              AND column_name='buyer_id'
+          ) INTO has_buyer_id;
+
+          SELECT
+            EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='p2p_orders' AND column_name='user_id')
+            AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='p2p_orders' AND column_name='asset')
+            AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='p2p_orders' AND column_name='side')
+          INTO has_legacy_ad_columns;
+
+          SELECT to_regclass('public.p2p_ads') IS NOT NULL INTO has_p2p_ads;
+
+          IF NOT has_buyer_id AND has_legacy_ad_columns THEN
+            IF NOT has_p2p_ads THEN
+              ALTER TABLE public.p2p_orders RENAME TO p2p_ads;
+              RAISE NOTICE 'Migrated legacy p2p_orders advertisement table to p2p_ads';
+            ELSE
+              RAISE EXCEPTION USING
+                MESSAGE = 'Legacy p2p_orders advertisement table and p2p_ads both exist. Automatic merge stopped to protect existing P2P data; reconcile these tables before retrying migration.';
+            END IF;
+          END IF;
+        END IF;
+      END $$;
+    `);
+
+    // Upgrade the legacy advertisement columns before SCHEMA creates
+    // indexes on the current p2p_ads(symbol, type, status) layout.
+    await client.query(`
+      DO $$
+      DECLARE
+        is_legacy_ads BOOLEAN;
+        constraint_row RECORD;
+      BEGIN
+        IF to_regclass('public.p2p_ads') IS NOT NULL THEN
+          SELECT
+            EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='p2p_ads' AND column_name='asset')
+            AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='p2p_ads' AND column_name='symbol')
+          INTO is_legacy_ads;
+
+          IF is_legacy_ads THEN
+            ALTER TABLE public.p2p_ads
+              ADD COLUMN IF NOT EXISTS type VARCHAR(4),
+              ADD COLUMN IF NOT EXISTS symbol VARCHAR(10),
+              ADD COLUMN IF NOT EXISTS price_type VARCHAR(10) DEFAULT 'fixed',
+              ADD COLUMN IF NOT EXISTS price_margin NUMERIC(6,4),
+              ADD COLUMN IF NOT EXISTS min_limit NUMERIC(20,6),
+              ADD COLUMN IF NOT EXISTS max_limit NUMERIC(20,6),
+              ADD COLUMN IF NOT EXISTS total_amount NUMERIC(30,10) DEFAULT 0,
+              ADD COLUMN IF NOT EXISTS remaining_amount NUMERIC(30,10) DEFAULT 0,
+              ADD COLUMN IF NOT EXISTS payment_details JSONB,
+              ADD COLUMN IF NOT EXISTS trade_terms TEXT,
+              ADD COLUMN IF NOT EXISTS auto_reply TEXT,
+              ADD COLUMN IF NOT EXISTS window_minutes INTEGER DEFAULT 15,
+              ADD COLUMN IF NOT EXISTS trade_count INTEGER DEFAULT 0,
+              ADD COLUMN IF NOT EXISTS completion_rate NUMERIC(5,2) DEFAULT 100,
+              ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
+
+            FOR constraint_row IN
+              SELECT conname FROM pg_constraint
+              WHERE conrelid = 'public.p2p_ads'::regclass
+                AND contype = 'c'
+                AND pg_get_constraintdef(oid) ILIKE '%status%'
+            LOOP
+              EXECUTE format('ALTER TABLE public.p2p_ads DROP CONSTRAINT %I', constraint_row.conname);
+            END LOOP;
+
+            UPDATE public.p2p_ads
+            SET symbol = COALESCE(symbol, asset),
+                type = COALESCE(type, side),
+                min_limit = COALESCE(min_limit, min_amount, 0),
+                max_limit = COALESCE(max_limit, max_amount, 0),
+                total_amount = COALESCE(total_amount, 0),
+                remaining_amount = COALESCE(remaining_amount, 0),
+                payment_methods = COALESCE(payment_methods, ARRAY[]::TEXT[]),
+                status = CASE WHEN status = 'closed' THEN 'cancelled' ELSE status END;
+
+            -- Old columns are retained for historical reference but made
+            -- nullable so new application inserts need not populate them.
+            IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='p2p_ads' AND column_name='asset') THEN
+              ALTER TABLE public.p2p_ads ALTER COLUMN asset DROP NOT NULL;
+            END IF;
+            IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='p2p_ads' AND column_name='side') THEN
+              ALTER TABLE public.p2p_ads ALTER COLUMN side DROP NOT NULL;
+            END IF;
+            IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='p2p_ads' AND column_name='min_amount') THEN
+              ALTER TABLE public.p2p_ads ALTER COLUMN min_amount DROP NOT NULL;
+            END IF;
+            IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='p2p_ads' AND column_name='max_amount') THEN
+              ALTER TABLE public.p2p_ads ALTER COLUMN max_amount DROP NOT NULL;
+            END IF;
+
+            FOR constraint_row IN
+              SELECT conname FROM pg_constraint
+              WHERE conrelid = 'public.p2p_ads'::regclass
+                AND contype = 'c'
+                AND pg_get_constraintdef(oid) ILIKE '%status%'
+            LOOP
+              EXECUTE format('ALTER TABLE public.p2p_ads DROP CONSTRAINT %I', constraint_row.conname);
+            END LOOP;
+          END IF;
+        END IF;
+      END $$;
+    `);
+
     await client.query(SCHEMA);
 
     // Legacy databases may lack the composite unique key required by
@@ -611,8 +731,11 @@ async function migrate() {
       SELECT u.id, a.symbol, 0, 0 FROM users u
       CROSS JOIN unnest(ARRAY['USDT','BTC','ETH','BNB','SOL','XRP','LTC','ADA','DOGE','USDC']) AS a(symbol)
       ON CONFLICT (user_id,symbol) DO NOTHING`);
+    await client.query('COMMIT');
     logger.info('✅ Database schema created/verified; personal wallets provisioned');
   } catch (err) {
+    try { await client.query('ROLLBACK'); }
+    catch (rollbackErr) { logger.error('Database migration rollback failed:', rollbackErr); }
     logger.error('❌ Migration failed:', err);
     throw err;
   } finally {
