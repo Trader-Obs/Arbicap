@@ -495,26 +495,110 @@ $$;
 async function migrate() {
   const client = await pool.connect();
   try {
+    await client.query('BEGIN');
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('arbicap_schema_migration'))");
     logger.info('Running database migration...');
 
     // Compatibility bridge for databases created by the older standalone
-    // models/migrate.js schema. That schema used orders.market_symbol and
-    // trades.market_symbol, while the current application uses `symbol`.
-    // CREATE TABLE IF NOT EXISTS does not alter existing tables, so prepare
-    // those tables before SCHEMA creates indexes against the current columns.
+    // models/migrate.js schema. CREATE TABLE IF NOT EXISTS does not add columns
+    // to existing tables. Bring legacy tables forward BEFORE SCHEMA creates
+    // indexes against the current schema.
     await client.query(`
       DO $$
+      DECLARE
+        constraint_row RECORD;
       BEGIN
-        IF to_regclass('public.orders') IS NOT NULL THEN
-          ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS symbol VARCHAR(20);
+        -- USERS: old schema used full_name / two_factor_enabled and omitted
+        -- several fields required by the current application.
+        IF to_regclass('public.users') IS NOT NULL THEN
+          ALTER TABLE public.users
+            ADD COLUMN IF NOT EXISTS first_name VARCHAR(100),
+            ADD COLUMN IF NOT EXISTS last_name VARCHAR(100),
+            ADD COLUMN IF NOT EXISTS phone VARCHAR(30),
+            ADD COLUMN IF NOT EXISTS country VARCHAR(10),
+            ADD COLUMN IF NOT EXISTS kyc_level SMALLINT DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS account_type VARCHAR(20) DEFAULT 'individual',
+            ADD COLUMN IF NOT EXISTS email_verified BOOLEAN DEFAULT FALSE,
+            ADD COLUMN IF NOT EXISTS phone_verified BOOLEAN DEFAULT FALSE,
+            ADD COLUMN IF NOT EXISTS two_fa_secret VARCHAR(100),
+            ADD COLUMN IF NOT EXISTS google_id VARCHAR(100),
+            ADD COLUMN IF NOT EXISTS avatar_url TEXT,
+            ADD COLUMN IF NOT EXISTS two_fa_enabled BOOLEAN DEFAULT FALSE,
+            ADD COLUMN IF NOT EXISTS anti_phish_code VARCHAR(50),
+            ADD COLUMN IF NOT EXISTS referral_code VARCHAR(20),
+            ADD COLUMN IF NOT EXISTS referred_by UUID,
+            ADD COLUMN IF NOT EXISTS language VARCHAR(10) DEFAULT 'en',
+            ADD COLUMN IF NOT EXISTS vip_level SMALLINT DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS last_login_ip VARCHAR(50),
+            ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
+
           IF EXISTS (
             SELECT 1 FROM information_schema.columns
-            WHERE table_schema='public' AND table_name='orders' AND column_name='market_symbol'
+            WHERE table_schema='public' AND table_name='users' AND column_name='full_name'
           ) THEN
-            EXECUTE 'UPDATE public.orders SET symbol = market_symbol WHERE symbol IS NULL';
-            ALTER TABLE public.orders ALTER COLUMN market_symbol DROP NOT NULL;
+            EXECUTE $sql$
+              UPDATE public.users
+              SET first_name = COALESCE(first_name, NULLIF(split_part(full_name, ' ', 1), '')),
+                  last_name = COALESCE(last_name, CASE
+                    WHEN position(' ' IN full_name) > 0
+                    THEN NULLIF(btrim(substring(full_name FROM position(' ' IN full_name) + 1)), '')
+                    ELSE NULL
+                  END)
+              WHERE full_name IS NOT NULL
+            $sql$;
           END IF;
+
+          IF EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema='public' AND table_name='users' AND column_name='two_factor_enabled'
+          ) THEN
+            EXECUTE 'UPDATE public.users SET two_fa_enabled = two_factor_enabled WHERE two_fa_enabled IS DISTINCT FROM two_factor_enabled';
+          END IF;
+
+          -- Legacy KYC values were unverified/verified; current routes use
+          -- none/approved. Remove only the legacy KYC CHECK before translating.
+          FOR constraint_row IN
+            SELECT conname FROM pg_constraint
+            WHERE conrelid = 'public.users'::regclass
+              AND contype = 'c'
+              AND pg_get_constraintdef(oid) ILIKE '%kyc_status%'
+          LOOP
+            EXECUTE format('ALTER TABLE public.users DROP CONSTRAINT %I', constraint_row.conname);
+          END LOOP;
+          UPDATE public.users SET kyc_status = 'none' WHERE kyc_status = 'unverified';
+          UPDATE public.users SET kyc_status = 'approved' WHERE kyc_status = 'verified';
+        END IF;
+
+        -- SESSIONS: the legacy column was refresh_token_hash.
+        IF to_regclass('public.sessions') IS NOT NULL THEN
+          ALTER TABLE public.sessions
+            ADD COLUMN IF NOT EXISTS token_hash VARCHAR(255),
+            ADD COLUMN IF NOT EXISTS device_info TEXT;
+          IF EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema='public' AND table_name='sessions' AND column_name='refresh_token_hash'
+          ) THEN
+            EXECUTE 'UPDATE public.sessions SET token_hash = refresh_token_hash WHERE token_hash IS NULL';
+          END IF;
+          IF EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema='public' AND table_name='sessions' AND column_name='user_agent'
+          ) THEN
+            EXECUTE 'UPDATE public.sessions SET device_info = user_agent WHERE device_info IS NULL';
+          END IF;
+          IF EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema='public' AND table_name='sessions' AND column_name='refresh_token_hash'
+          ) THEN
+            ALTER TABLE public.sessions ALTER COLUMN refresh_token_hash DROP NOT NULL;
+          END IF;
+        END IF;
+
+        -- ORDERS: preserve the old market_symbol and filled_quantity values.
+        IF to_regclass('public.orders') IS NOT NULL THEN
           ALTER TABLE public.orders
+            ADD COLUMN IF NOT EXISTS symbol VARCHAR(20),
             ADD COLUMN IF NOT EXISTS client_order_id VARCHAR(100),
             ADD COLUMN IF NOT EXISTS stop_price NUMERIC(30,10),
             ADD COLUMN IF NOT EXISTS remaining_qty NUMERIC(30,10),
@@ -529,27 +613,46 @@ async function migrate() {
             ADD COLUMN IF NOT EXISTS source VARCHAR(20) DEFAULT 'web',
             ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ,
             ADD COLUMN IF NOT EXISTS filled_at TIMESTAMPTZ;
+
+          IF EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema='public' AND table_name='orders' AND column_name='market_symbol'
+          ) THEN
+            EXECUTE 'UPDATE public.orders SET symbol = market_symbol WHERE symbol IS NULL';
+            ALTER TABLE public.orders ALTER COLUMN market_symbol DROP NOT NULL;
+          END IF;
           IF EXISTS (
             SELECT 1 FROM information_schema.columns
             WHERE table_schema='public' AND table_name='orders' AND column_name='filled_quantity'
           ) THEN
             EXECUTE 'UPDATE public.orders SET filled_qty = COALESCE(filled_qty, filled_quantity, 0)';
           END IF;
+          IF EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema='public' AND table_name='orders' AND column_name='market_symbol'
+          ) THEN
+            ALTER TABLE public.orders ALTER COLUMN market_symbol DROP NOT NULL;
+          END IF;
+          -- The legacy type/status CHECKs did not include the current app's
+          -- stop_limit/oco/rejected/expired values.
+          FOR constraint_row IN
+            SELECT conname FROM pg_constraint
+            WHERE conrelid = 'public.orders'::regclass
+              AND contype = 'c'
+              AND (pg_get_constraintdef(oid) ILIKE '%type%' OR pg_get_constraintdef(oid) ILIKE '%status%')
+          LOOP
+            EXECUTE format('ALTER TABLE public.orders DROP CONSTRAINT %I', constraint_row.conname);
+          END LOOP;
           UPDATE public.orders
             SET remaining_qty = GREATEST(COALESCE(quantity, 0) - COALESCE(filled_qty, 0), 0)
             WHERE remaining_qty IS NULL;
         END IF;
 
+        -- TRADES: add current user/asset accounting fields while retaining
+        -- the legacy market_symbol relationship and historical rows.
         IF to_regclass('public.trades') IS NOT NULL THEN
-          ALTER TABLE public.trades ADD COLUMN IF NOT EXISTS symbol VARCHAR(20);
-          IF EXISTS (
-            SELECT 1 FROM information_schema.columns
-            WHERE table_schema='public' AND table_name='trades' AND column_name='market_symbol'
-          ) THEN
-            EXECUTE 'UPDATE public.trades SET symbol = market_symbol WHERE symbol IS NULL';
-            ALTER TABLE public.trades ALTER COLUMN market_symbol DROP NOT NULL;
-          END IF;
           ALTER TABLE public.trades
+            ADD COLUMN IF NOT EXISTS symbol VARCHAR(20),
             ADD COLUMN IF NOT EXISTS quote_quantity NUMERIC(30,10),
             ADD COLUMN IF NOT EXISTS buyer_fee NUMERIC(30,10) DEFAULT 0,
             ADD COLUMN IF NOT EXISTS seller_fee NUMERIC(30,10) DEFAULT 0,
@@ -557,9 +660,132 @@ async function migrate() {
             ADD COLUMN IF NOT EXISTS is_buyer_maker BOOLEAN DEFAULT FALSE,
             ADD COLUMN IF NOT EXISTS buy_user_id UUID,
             ADD COLUMN IF NOT EXISTS sell_user_id UUID;
+          IF EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema='public' AND table_name='trades' AND column_name='market_symbol'
+          ) THEN
+            EXECUTE 'UPDATE public.trades SET symbol = market_symbol WHERE symbol IS NULL';
+            ALTER TABLE public.trades ALTER COLUMN market_symbol DROP NOT NULL;
+          END IF;
           UPDATE public.trades
             SET quote_quantity = COALESCE(quote_quantity, price * quantity)
             WHERE quote_quantity IS NULL;
+          IF EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema='public' AND table_name='trades' AND column_name='buy_order_id'
+          ) THEN
+            UPDATE public.trades t
+              SET buy_user_id = o.user_id
+              FROM public.orders o
+              WHERE t.buy_order_id = o.id AND t.buy_user_id IS NULL;
+          END IF;
+          IF EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema='public' AND table_name='trades' AND column_name='sell_order_id'
+          ) THEN
+            UPDATE public.trades t
+              SET sell_user_id = o.user_id
+              FROM public.orders o
+              WHERE t.sell_order_id = o.id AND t.sell_user_id IS NULL;
+          END IF;
+        END IF;
+
+        -- LEGACY P2P MODEL: old p2p_orders represented advertisements
+        -- (user_id/asset/side/min_amount/max_amount), not executed trades.
+        -- Rename it to p2p_ads so historical p2p_trades foreign keys remain
+        -- attached to the same underlying table. SCHEMA can then create the
+        -- new, correctly-shaped p2p_orders table.
+        IF to_regclass('public.p2p_orders') IS NOT NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM information_schema.columns
+             WHERE table_schema='public' AND table_name='p2p_orders' AND column_name='buyer_id'
+           )
+           AND EXISTS (
+             SELECT 1 FROM information_schema.columns
+             WHERE table_schema='public' AND table_name='p2p_orders' AND column_name='user_id'
+           ) THEN
+          IF to_regclass('public.p2p_ads') IS NULL THEN
+            ALTER TABLE public.p2p_orders RENAME TO p2p_ads;
+          ELSE
+            RAISE EXCEPTION 'Legacy p2p_orders table detected while p2p_ads already exists. Manual data reconciliation is required; migration stopped to prevent data loss.';
+          END IF;
+        END IF;
+
+        -- Add current ad columns to the renamed legacy advertisement table.
+        IF to_regclass('public.p2p_ads') IS NOT NULL THEN
+          ALTER TABLE public.p2p_ads
+            ADD COLUMN IF NOT EXISTS type VARCHAR(4),
+            ADD COLUMN IF NOT EXISTS symbol VARCHAR(10),
+            ADD COLUMN IF NOT EXISTS price_type VARCHAR(10) DEFAULT 'fixed',
+            ADD COLUMN IF NOT EXISTS price_margin NUMERIC(6,4),
+            ADD COLUMN IF NOT EXISTS min_limit NUMERIC(20,6),
+            ADD COLUMN IF NOT EXISTS max_limit NUMERIC(20,6),
+            ADD COLUMN IF NOT EXISTS total_amount NUMERIC(30,10),
+            ADD COLUMN IF NOT EXISTS remaining_amount NUMERIC(30,10),
+            ADD COLUMN IF NOT EXISTS payment_details JSONB,
+            ADD COLUMN IF NOT EXISTS trade_terms TEXT,
+            ADD COLUMN IF NOT EXISTS auto_reply TEXT,
+            ADD COLUMN IF NOT EXISTS window_minutes INTEGER DEFAULT 15,
+            ADD COLUMN IF NOT EXISTS trade_count INTEGER DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS completion_rate NUMERIC(5,2) DEFAULT 100,
+            ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
+
+          IF EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema='public' AND table_name='p2p_ads' AND column_name='asset'
+          ) THEN
+            EXECUTE 'UPDATE public.p2p_ads SET symbol = COALESCE(symbol, asset)';
+          END IF;
+          IF EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema='public' AND table_name='p2p_ads' AND column_name='side'
+          ) THEN
+            EXECUTE 'UPDATE public.p2p_ads SET type = COALESCE(type, side)';
+          END IF;
+          IF EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema='public' AND table_name='p2p_ads' AND column_name='min_amount'
+          ) THEN
+            EXECUTE 'UPDATE public.p2p_ads SET min_limit = COALESCE(min_limit, min_amount)';
+          END IF;
+          IF EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema='public' AND table_name='p2p_ads' AND column_name='max_amount'
+          ) THEN
+            EXECUTE 'UPDATE public.p2p_ads SET max_limit = COALESCE(max_limit, max_amount), total_amount = COALESCE(total_amount, max_amount), remaining_amount = COALESCE(remaining_amount, max_amount)';
+          END IF;
+          -- Old ad columns are retained for historical data but are no longer
+          -- required by current INSERT statements.
+          IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='p2p_ads' AND column_name='asset') THEN
+            ALTER TABLE public.p2p_ads ALTER COLUMN asset DROP NOT NULL;
+          END IF;
+          IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='p2p_ads' AND column_name='side') THEN
+            ALTER TABLE public.p2p_ads ALTER COLUMN side DROP NOT NULL;
+          END IF;
+          IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='p2p_ads' AND column_name='min_amount') THEN
+            ALTER TABLE public.p2p_ads ALTER COLUMN min_amount DROP NOT NULL;
+          END IF;
+          IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='p2p_ads' AND column_name='max_amount') THEN
+            ALTER TABLE public.p2p_ads ALTER COLUMN max_amount DROP NOT NULL;
+          END IF;
+
+          -- Legacy CHECK constraints only allowed status='closed'; the new
+          -- application uses 'cancelled'. Drop only status-related CHECKs.
+          FOR constraint_row IN
+            SELECT conname
+            FROM pg_constraint
+            WHERE conrelid = 'public.p2p_ads'::regclass
+              AND contype = 'c'
+              AND pg_get_constraintdef(oid) ILIKE '%status%'
+          LOOP
+            EXECUTE format('ALTER TABLE public.p2p_ads DROP CONSTRAINT %I', constraint_row.conname);
+          END LOOP;
+          IF EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema='public' AND table_name='p2p_ads' AND column_name='status'
+          ) THEN
+            UPDATE public.p2p_ads SET status = 'cancelled' WHERE status = 'closed';
+          END IF;
         END IF;
       END $$;
     `);
@@ -570,8 +796,12 @@ async function migrate() {
       SELECT u.id, a.symbol, 0, 0 FROM users u
       CROSS JOIN unnest(ARRAY['USDT','BTC','ETH','BNB','SOL','XRP','LTC','ADA','DOGE','USDC']) AS a(symbol)
       ON CONFLICT (user_id,symbol) DO NOTHING`);
+    await client.query('COMMIT');
     logger.info('✅ Database schema created/verified; personal wallets provisioned');
   } catch (err) {
+    try { await client.query('ROLLBACK'); } catch (rollbackErr) {
+      logger.error('Database migration rollback failed:', rollbackErr);
+    }
     logger.error('❌ Migration failed:', err);
     throw err;
   } finally {
