@@ -684,6 +684,82 @@ async function migrate() {
       END $$;
     `);
 
+    // Normalize legacy wallet schemas. Some earlier deployments used
+    // `currency` (with UNIQUE(user_id, currency)) while the current app uses
+    // `symbol`. Keep both columns synchronized when both exist so the legacy
+    // uniqueness constraint cannot collide on a default currency value.
+    await client.query(`
+      DO $$
+      DECLARE
+        has_symbol BOOLEAN;
+        has_currency BOOLEAN;
+        constraint_row RECORD;
+      BEGIN
+        IF to_regclass('public.wallets') IS NOT NULL THEN
+          SELECT EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema='public' AND table_name='wallets' AND column_name='symbol'
+          ) INTO has_symbol;
+          SELECT EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema='public' AND table_name='wallets' AND column_name='currency'
+          ) INTO has_currency;
+
+          IF NOT has_symbol THEN
+            IF has_currency THEN
+              ALTER TABLE public.wallets RENAME COLUMN currency TO symbol;
+            ELSE
+              ALTER TABLE public.wallets ADD COLUMN symbol VARCHAR(20);
+            END IF;
+          ELSIF has_currency THEN
+            UPDATE public.wallets
+            SET symbol = COALESCE(NULLIF(symbol, ''), currency)
+            WHERE symbol IS NULL OR symbol = '';
+          END IF;
+
+          ALTER TABLE public.wallets
+            ADD COLUMN IF NOT EXISTS total_balance NUMERIC(30,10) DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS locked_balance NUMERIC(30,10) DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
+
+          UPDATE public.wallets
+          SET total_balance = COALESCE(total_balance, 0),
+              locked_balance = COALESCE(locked_balance, 0),
+              updated_at = COALESCE(updated_at, NOW())
+          WHERE total_balance IS NULL
+             OR locked_balance IS NULL
+             OR updated_at IS NULL;
+
+          -- If the legacy currency column remains, make it mirror symbol on
+          -- every insert/update. This preserves old constraints and readers.
+          IF has_currency THEN
+            -- Remove the old currency-only unique rule before normalizing
+            -- values; the canonical (user_id, symbol) unique index is
+            -- recreated below after duplicate wallet rows are consolidated.
+            ALTER TABLE public.wallets
+              DROP CONSTRAINT IF EXISTS unique_user_currency;
+            DROP INDEX IF EXISTS public.unique_user_currency;
+
+            UPDATE public.wallets SET currency = symbol
+            WHERE currency IS DISTINCT FROM symbol;
+
+            CREATE OR REPLACE FUNCTION sync_wallet_currency_compat()
+            RETURNS TRIGGER AS $fn$
+            BEGIN
+              NEW := jsonb_populate_record(NEW, jsonb_build_object('currency', NEW.symbol));
+              RETURN NEW;
+            END;
+            $fn$ LANGUAGE plpgsql;
+
+            DROP TRIGGER IF EXISTS trg_sync_wallet_currency_compat ON public.wallets;
+            CREATE TRIGGER trg_sync_wallet_currency_compat
+              BEFORE INSERT OR UPDATE OF symbol ON public.wallets
+              FOR EACH ROW EXECUTE FUNCTION sync_wallet_currency_compat();
+          END IF;
+        END IF;
+      END $$;
+    `);
+
     await client.query(SCHEMA);
 
     // Legacy databases may lack the composite unique key required by
